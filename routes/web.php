@@ -28,6 +28,7 @@ Route::prefix('api/pos')->group(function (): void {
         ->middleware(['auth', 'throttle:300,1'])->name('pos.product-image');
 
     Route::get('/settings/backup', [PosBackupController::class, 'status'])->middleware(['auth', 'throttle:30,1,pos-backup-status']);
+    Route::post('/settings/backup/sql', [PosBackupController::class, 'downloadSql'])->middleware(['auth', 'throttle:3,1,pos-backup-sql']);
     Route::post('/settings/backup', [PosBackupController::class, 'store'])->middleware(['auth', 'throttle:5,1,pos-backup-create']);
 
     Route::middleware(['auth', 'throttle:120,1', GuardPosBackupWrites::class])->group(function (): void {

@@ -11,7 +11,7 @@ final class GuardPosBackupWrites
 {
     public function handle(Request $request, Closure $next): Response
     {
-        if (! PosBackupGate::enabled() || $request->isMethodSafe()) {
+        if ((! PosBackupGate::enabled() && ! PosBackupGate::sqlDownloadEnabled()) || $request->isMethodSafe()) {
             return $next($request);
         }
 

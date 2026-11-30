@@ -5,7 +5,31 @@ A usable recovery set has **both** the SQL dump and
 The database stores the image reference, not its bytes. The image directory is
 private; do not put it under `public` or run `storage:link` for it.
 
-## Optional: Settings → Backup & Restore button
+## One-click SQL download
+
+Use **Settings → Backup & Restore → Download database backup (.sql)**. After
+one-time setup, a signed-in operator clicks once. The file goes to the browser's
+configured downloads folder (or its Save dialog). It contains the configured
+POS database's schema and rows. It does **not** include product image files.
+Keep it private and move it out of Downloads to encrypted storage.
+
+- Use the localhost/XAMPP setup in steps 2–3 below for the matching dump
+  executable and dedicated read-only client credentials. Set
+  `POS_LOCAL_SQL_DOWNLOAD_ENABLED=true` in the backend `.env`, run
+  `php artisan config:clear` and restart Laravel. The SQL-only button does not
+  need `POS_BACKUP_DIRECTORY` or `POS_LOCAL_BACKUP_ENABLED`.
+- Restrict the PHP temporary directory to its service account on Windows;
+  it must not be served by the web server. The app makes a temporary file,
+  checks the dump completed, sends it only to the signed-in browser and
+  removes the temporary file after transfer. No public download link is made.
+  Do not enable the button for a hosted, proxied, shared or tunneled POS.
+- The POS briefly guards its own write requests during the dump. Pause outside
+  writers and schema changes. For a timeout or a dump over 128 MiB, use the
+  command-line method. Test SQL by importing it into an empty, isolated
+  database. For full recovery including uploaded images use the separate
+  full-copy option below.
+
+## Optional: Settings → Backup & Restore → Full recovery copy
 
 This button is off by default. Enable it only on a single-PC POS accessed at
 `http://localhost` or `http://127.0.0.1` (with your normal local frontend port).
@@ -51,8 +75,7 @@ For a hosted, networked or multi-server POS, use the command-line method below.
    application also blocks new POS write requests while collecting the
    backup. Outside writers cannot be blocked by this button.
 5. The screen shows the saved local folder. It includes `database.sql`,
-   `database.sha256`, `manifest.json`, and `pos-product-images`. The browser
-   does not receive the files. Use that directory as `$backup` in step 2
+   `database.sha256`, `manifest.json`, and `pos-product-images`. This full-copy action does not send files to the browser. Use that directory as `$backup` in step 2
    below and verify the restore. There is no browser restore/import action.
    For a larger dataset or a timeout, use the command-line method.
 

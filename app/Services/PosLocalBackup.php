@@ -22,27 +22,9 @@ final class PosLocalBackup
 
     private function save(string $id): array
     {
-        $db = DB::connection();
-        $database = $db->getDatabaseName();
-        $host = $db->getConfig('host');
-        $port = $db->getConfig('port');
-        if ($db->getDriverName() !== 'mysql' && $db->getDriverName() !== 'mariadb') {
-            throw new PosBackupFailure('The Backup button requires a local MySQL or MariaDB database.');
-        }
-        if (! is_string($database) || ! preg_match('/\A[A-Za-z0-9_]+\z/', $database)
-            || ! in_array($host, ['localhost', '127.0.0.1', '::1'], true)
-            || ! filter_var($port, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]])
-            || $db->getConfig('unix_socket')) {
-            throw new PosBackupFailure('Use a local TCP database with a schema name containing only letters, digits and underscores.');
-        }
-
+        $source = $this->dumpSource();
+        ['database' => $database, 'options' => $options] = $source;
         $directory = $this->existingPath(config('pos.backup.directory'), true, 'Set POS_BACKUP_DIRECTORY to an existing private local folder.');
-        $options = $this->existingPath(config('pos.backup.client_options'), false, 'Set POS_BACKUP_CLIENT_OPTIONS to a private MySQL client options file.');
-        $binary = $this->existingPath(config('pos.backup.dump_binary'), false, 'Set POS_BACKUP_DUMP_BINARY to the matching dump executable.');
-        if (DIRECTORY_SEPARATOR !== '\\' && ((fileperms($options) ?: 0) & 0077) !== 0) {
-            throw new PosBackupFailure('Restrict the client options file to its owner (chmod 600).');
-        }
-        $this->verifyClientOptions($options);
         if ($this->within($options, $directory)) {
             throw new PosBackupFailure('Keep the client options file outside the backup folder.');
         }
@@ -77,27 +59,7 @@ final class PosLocalBackup
         }
         try {
             $sql = $stage.'/database.sql';
-            $args = [$binary, '--defaults-file='.$options, '--protocol=TCP', '--host='.$host, '--port='.$port,
-                '--single-transaction', '--quick', '--skip-add-drop-table', '--hex-blob',
-                '--default-character-set=utf8mb4', '--result-file='.$sql];
-            $server = strtolower((string) DB::selectOne('SELECT VERSION() AS pos_version')->pos_version);
-            if (! str_contains($server, 'mariadb')) {
-                $args[] = '--no-tablespaces';
-                $args[] = '--set-gtid-purged=OFF';
-            }
-            $args[] = $database;
-            // Do not expose command output, client configuration or secrets to the web response or logs.
-            $process = new Process($args, $stage, ['MYSQL_PWD' => false]);
-            $process->setTimeout(100)->disableOutput();
-            try {
-                $process->run();
-            } catch (\Throwable) {
-                throw new PosBackupFailure('The database dump could not finish. Check the local tool and credentials or use the command-line guide.');
-            }
-            if (! $process->isSuccessful() || ! is_file($sql) || ! filesize($sql)) {
-                throw new PosBackupFailure('The database dump failed. Verify the dump tool matches the server and the backup client can read this schema.');
-            }
-            @chmod($sql, 0600);
+            $this->writeSql($sql, $source);
 
             $manifest = $stage.'/manifest.json';
             if (Artisan::call('pos:recovery-manifest', [
@@ -137,6 +99,107 @@ final class PosLocalBackup
                 File::deleteDirectory($stage);
             }
         }
+    }
+
+    public function prepareSqlDownload(): string
+    {
+        return PosBackupGate::run(true, function (): string {
+            $source = $this->dumpSource();
+            $temp = realpath(sys_get_temp_dir());
+            $media = realpath(Storage::disk('local')->path(''));
+            if ($temp === false || $this->inAppOrWebRoot($temp) || ($media !== false && $this->within($temp, $media))) {
+                throw new PosBackupFailure('Configure a private PHP temporary directory outside the POS checkout and web root.');
+            }
+
+            // tempnam atomically reserves an owner-only file on POSIX. Windows inherits the private PHP temp ACL.
+            $sql = @tempnam($temp, 'pos-sql-');
+            if ($sql === false || ! $this->within($sql, $temp)) {
+                if ($sql !== false) {
+                    @unlink($sql);
+                }
+                throw new PosBackupFailure('Could not create a private temporary SQL file. Check PHP temporary directory permissions.');
+            }
+            try {
+                $this->writeSql($sql, $source);
+                if (filesize($sql) > 128 * 1024 * 1024) {
+                    throw new PosBackupFailure('This database is too large for browser download. Use the command-line backup guide.');
+                }
+
+                return $sql;
+            } catch (\Throwable $error) {
+                @unlink($sql);
+
+                throw $error;
+            }
+        });
+    }
+
+    private function dumpSource(): array
+    {
+        $db = DB::connection();
+        $database = $db->getDatabaseName();
+        $host = $db->getConfig('host');
+        $port = $db->getConfig('port');
+        if ($db->getDriverName() !== 'mysql' && $db->getDriverName() !== 'mariadb') {
+            throw new PosBackupFailure('The Backup button requires a local MySQL or MariaDB database.');
+        }
+        if (! is_string($database) || ! preg_match('/\A[A-Za-z0-9_]+\z/', $database)
+            || ! in_array($host, ['localhost', '127.0.0.1', '::1'], true)
+            || ! filter_var($port, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]])
+            || $db->getConfig('unix_socket')) {
+            throw new PosBackupFailure('Use a local TCP database with a schema name containing only letters, digits and underscores.');
+        }
+
+        $options = $this->existingPath(config('pos.backup.client_options'), false, 'Set POS_BACKUP_CLIENT_OPTIONS to a private MySQL client options file.');
+        $binary = $this->existingPath(config('pos.backup.dump_binary'), false, 'Set POS_BACKUP_DUMP_BINARY to the matching dump executable.');
+        if (DIRECTORY_SEPARATOR !== '\\' && ((fileperms($options) ?: 0) & 0077) !== 0) {
+            throw new PosBackupFailure('Restrict the client options file to its owner (chmod 600).');
+        }
+        $this->verifyClientOptions($options);
+        $media = realpath(Storage::disk('local')->path(''));
+        if ($this->inAppOrWebRoot($options) || ($media !== false && $this->within($options, $media))) {
+            throw new PosBackupFailure('The client options file must be outside the POS checkout, web root and product-image storage.');
+        }
+
+        return compact('database', 'host', 'port', 'options', 'binary');
+    }
+
+    private function writeSql(string $sql, array $source): void
+    {
+        ['database' => $database, 'host' => $host, 'port' => $port, 'options' => $options, 'binary' => $binary] = $source;
+        $args = [$binary, '--defaults-file='.$options, '--protocol=TCP', '--host='.$host, '--port='.$port,
+            '--single-transaction', '--quick', '--skip-add-drop-table', '--hex-blob',
+            '--default-character-set=utf8mb4', '--result-file='.$sql];
+        $server = strtolower((string) DB::selectOne('SELECT VERSION() AS pos_version')->pos_version);
+        if (! str_contains($server, 'mariadb')) {
+            $args[] = '--no-tablespaces';
+            $args[] = '--set-gtid-purged=OFF';
+        }
+        $args[] = $database;
+        // Do not expose command output, client configuration or secrets to the web response or logs.
+        $process = new Process($args, dirname($sql), ['MYSQL_PWD' => false]);
+        $process->setTimeout(100)->disableOutput();
+        try {
+            $process->run();
+        } catch (\Throwable) {
+            throw new PosBackupFailure('The database dump could not finish. Check the local tool and credentials or use the command-line guide.');
+        }
+        clearstatcache(true, $sql);
+        if (! $process->isSuccessful() || ! is_file($sql) || ! filesize($sql)) {
+            throw new PosBackupFailure('The database dump failed. Verify the dump tool matches the server and the backup client can read this schema.');
+        }
+        @chmod($sql, 0600);
+    }
+
+    private function inAppOrWebRoot(string $path): bool
+    {
+        foreach ([base_path(), public_path(), (string) ($_SERVER['DOCUMENT_ROOT'] ?? '')] as $configured) {
+            if ($configured !== '' && ($root = realpath($configured)) !== false && $this->within($path, $root)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function verifyClientOptions(string $options): void

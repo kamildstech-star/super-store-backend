@@ -14,6 +14,8 @@ class PosLocalBackupTest extends TestCase
         refreshDatabase as private runTestMigrations;
     }
 
+    private const SQL = '/api/pos/settings/backup/sql';
+
     private const API = '/api/pos/settings/backup';
 
     public function refreshDatabase(): void
@@ -40,16 +42,52 @@ class PosLocalBackupTest extends TestCase
         $this->postJson(self::API)->assertUnauthorized();
 
         $this->signInFixture();
-        $this->getJson(self::API)->assertOk()->assertExactJson(['enabled' => false]);
+        $this->getJson(self::API)->assertOk()->assertExactJson(['enabled' => false, 'sql_download_enabled' => false]);
         $this->postJson(self::API)->assertForbidden();
         config()->set('pos.backup.enabled', true);
-        $this->getJson(self::API)->assertOk()->assertExactJson(['enabled' => false]);
+        $this->getJson(self::API)->assertOk()->assertExactJson(['enabled' => false, 'sql_download_enabled' => false]);
         $this->app['env'] = 'local';
-        $this->getJson(self::API)->assertOk()->assertExactJson(['enabled' => true]);
-        $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.14'])->getJson(self::API)->assertExactJson(['enabled' => false]);
-        $this->withServerVariables(['REMOTE_ADDR' => '::1'])->getJson('http://store.example.test'.self::API)->assertExactJson(['enabled' => false]);
-        $this->withHeader('X-Forwarded-For', '198.51.100.14')->getJson(self::API)->assertExactJson(['enabled' => false]);
+        $this->getJson(self::API)->assertOk()->assertExactJson(['enabled' => true, 'sql_download_enabled' => false]);
+        $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.14'])->getJson(self::API)->assertExactJson(['enabled' => false, 'sql_download_enabled' => false]);
+        $this->withServerVariables(['REMOTE_ADDR' => '::1'])->getJson('http://store.example.test'.self::API)->assertExactJson(['enabled' => false, 'sql_download_enabled' => false]);
+        $this->withHeader('X-Forwarded-For', '198.51.100.14')->getJson(self::API)->assertExactJson(['enabled' => false, 'sql_download_enabled' => false]);
         $this->postJson(self::API)->assertForbidden();
+    }
+
+    public function test_sql_download_requires_independent_opt_in_local_authenticated_post(): void
+    {
+        $this->postJson(self::SQL)->assertUnauthorized()->assertHeaderMissing('Content-Disposition');
+        $this->getJson(self::SQL)->assertMethodNotAllowed();
+        $this->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class);
+
+        $this->signInFixture();
+        $this->postJson(self::SQL)->assertForbidden();
+        config()->set('pos.backup.sql_download_enabled', true);
+        $this->postJson(self::SQL)->assertForbidden();
+        $this->app['env'] = 'local';
+        $this->getJson(self::API)->assertExactJson(['enabled' => false, 'sql_download_enabled' => true]);
+        $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.50'])
+            ->postJson(self::SQL)->assertForbidden();
+        $this->withServerVariables(['REMOTE_ADDR' => '127.0.0.1'])
+            ->postJson('http://store.example.test'.self::SQL)->assertForbidden();
+
+        // A failed dump sends JSON, never an attachment or partial SQL.
+        config()->set('pos.backup.client_options', null);
+        $this->postJson('http://localhost'.self::SQL)->assertUnprocessable()->assertHeaderMissing('Content-Disposition');
+        $this->withHeader('Forwarded', 'for=192.0.2.50')->postJson('http://localhost'.self::SQL)->assertForbidden();
+    }
+
+    public function test_sql_download_opt_in_uses_the_same_write_exclusion_as_full_backup(): void
+    {
+        $this->signInFixture();
+        $this->app['env'] = 'local';
+        config()->set('pos.backup.sql_download_enabled', true);
+
+        PosBackupGate::run(false, fn () => $this->postJson(self::SQL)->assertStatus(423));
+        PosBackupGate::run(true, fn () => $this->postJson('/api/pos/management/suppliers', [
+            'name' => 'Concurrent SQL supplier',
+        ])->assertStatus(423));
+        $this->assertDatabaseMissing('pos_suppliers', ['name' => 'Concurrent SQL supplier']);
     }
 
     public function test_password_and_pause_are_required_and_backup_and_business_writes_exclude_each_other(): void

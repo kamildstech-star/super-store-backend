@@ -12,6 +12,11 @@ final class PosBackupGate
         return app()->environment('local') && config('pos.backup.enabled') === true;
     }
 
+    public static function sqlDownloadEnabled(): bool
+    {
+        return app()->environment('local') && config('pos.backup.sql_download_enabled') === true;
+    }
+
     public static function run(bool $exclusive, Closure $work): mixed
     {
         // Keep the file in place: replacing it could let two processes lock different files.
