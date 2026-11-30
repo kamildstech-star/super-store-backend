@@ -34,6 +34,7 @@ Route::prefix('api/pos')->group(function (): void {
     Route::middleware(['auth', 'throttle:120,1', GuardPosBackupWrites::class])->group(function (): void {
         Route::post('/auth/logout', [PosAuthController::class, 'logout']);
         Route::get('/settings', [PosSettingsController::class, 'show']);
+        Route::get('/settings/logos/{digest}', [PosSettingsController::class, 'logo'])->where('digest', '[a-f0-9]{64}');
         Route::put('/settings', [PosSettingsController::class, 'update']);
         Route::get('/catalog', PosCatalogController::class)->name('pos.catalog');
         Route::get('/purchases', [PosPurchaseReceiptController::class, 'index']);

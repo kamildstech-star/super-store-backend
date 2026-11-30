@@ -6,6 +6,7 @@ use App\Models\PosOrder;
 use App\Models\PosProduct;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -78,6 +79,39 @@ class PosStoreSettingsTest extends TestCase
             ->assertOk()->assertJsonPath('receipt_width_mm', 80)->assertJsonPath('revision', 4);
     }
 
+    public function test_logo_upload_is_authenticated_validated_and_replay_safe(): void
+    {
+        $this->getJson(self::PATH.'/logos/'.str_repeat('0', 64))->assertUnauthorized();
+        $this->actingAs($this->operator());
+        $this->putJson(self::PATH, $this->settings(1, 'No external logo') + ['logo_url' => 'https://example.test/logo.png'])
+            ->assertUnprocessable()->assertJsonValidationErrors('logo_url');
+        $this->withHeader('Accept', 'application/json')->post(self::PATH, $this->settings(1, 'Market') + [
+            '_method' => 'PUT',
+            'logo' => UploadedFile::fake()->createWithContent('not-a-logo.png', '<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+        ])->assertUnprocessable()->assertJsonValidationErrors('logo');
+        $this->withHeader('Accept', 'application/json')->post(self::PATH, $this->settings(1, 'Market') + [
+            '_method' => 'PUT',
+            'logo' => UploadedFile::fake()->createWithContent('too-wide.png', base64_decode('iVBORw0KGgoAAAANSUhEUgAABkEAAAABCAIAAADmeJ49AAAAIklEQVR4nO3CQREAAAgDIBushpnsH8Qae8Axe1FVVVXV5g8e0Ir/tPYHjwAAAABJRU5ErkJggg==')),
+        ])->assertUnprocessable()->assertJsonValidationErrors('logo');
+
+        $bytes = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGOw0faDIAY4CwAqFAQ/ptn4XQAAAABJRU5ErkJggg==');
+        $payload = fn () => $this->settings(1, 'Market') + [
+            '_method' => 'PUT', 'logo' => UploadedFile::fake()->createWithContent('logo.png', $bytes),
+        ];
+        $this->post(self::PATH, $payload() + ['remove_logo' => '1'])->assertUnprocessable();
+        $saved = $this->post(self::PATH, $payload())->assertOk()->assertJsonPath('revision', 2)->json();
+        $this->post(self::PATH, $payload())->assertOk()->assertExactJson($saved);
+        $this->assertDatabaseCount('pos_store_logos', 1);
+        $url = self::PATH.'/logos/'.hash('sha256', $bytes);
+        $this->assertSame($url, $saved['logo_url']);
+        $this->get($url)->assertOk()->assertHeader('Content-Type', 'image/png')->assertHeader('X-Content-Type-Options', 'nosniff')->assertContent($bytes);
+        $this->putJson(self::PATH, $this->settings(1, 'Market') + ['remove_logo' => true])->assertConflict();
+        $removed = $this->putJson(self::PATH, $this->settings(2, 'Market') + ['remove_logo' => true])->assertOk()
+            ->assertJsonPath('revision', 3)->assertJsonPath('logo_url', null)->json();
+        $this->putJson(self::PATH, $this->settings(2, 'Market') + ['remove_logo' => true])->assertOk()->assertExactJson($removed);
+        $this->get($url)->assertOk()->assertContent($bytes);
+    }
+
     public function test_receipt_branding_is_captured_at_sale_and_refund_posting_and_preserved_on_reprint(): void
     {
         $this->seed();
@@ -89,27 +123,35 @@ class PosStoreSettingsTest extends TestCase
             'line_count' => 0, 'total_minor' => 0, 'lines' => [],
         ]);
 
-        $this->putJson(self::PATH, $this->settings(1, 'Market One'))->assertOk();
+        $firstLogo = $this->withHeader('Accept', 'application/json')->post(self::PATH, $this->settings(1, 'Market One') + [
+            '_method' => 'PUT',
+            'logo' => UploadedFile::fake()->createWithContent('first.png', base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGOw0faDIAY4CwAqFAQ/ptn4XQAAAABJRU5ErkJggg==')),
+        ])->assertOk()->json('logo_url');
         $sale = [
             'request_id' => (string) Str::uuid(), 'payment_method' => 'cash', 'cash_received_minor' => 6000,
             'lines' => [['sku' => 'MIN-01', 'qty' => 1, 'price_minor' => 6000, 'discount' => 0]],
         ];
         $posted = $this->postJson('/api/pos/checkout', $sale)->assertCreated()
             ->assertJsonMissingPath('receipt_store.receipt_width_mm')
-            ->assertJsonPath('receipt_store.name', 'Market One')->assertJsonPath('receipt_store.phone', '+92 300 555 0100')->json();
-        $this->putJson(self::PATH, $this->settings(2, 'Market Two'))->assertOk();
+            ->assertJsonPath('receipt_store.name', 'Market One')->assertJsonPath('receipt_store.logo_url', $firstLogo)->assertJsonPath('receipt_store.phone', '+92 300 555 0100')->json();
+        $secondLogo = $this->post(self::PATH, $this->settings(2, 'Market Two') + [
+            '_method' => 'PUT',
+            'logo' => UploadedFile::fake()->createWithContent('second.png', base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAEElEQVR4nGNICagAIgYUCgBJcQcJ9aFKJgAAAABJRU5ErkJggg==')),
+        ])->assertOk()->json('logo_url');
+        $this->assertNotSame($firstLogo, $secondLogo);
+        $this->get($firstLogo)->assertOk();
         $this->getJson('/api/pos/orders/'.$old->id)->assertOk()->assertJsonPath('receipt_store', null);
         $order = '/api/pos/orders/'.$posted['id'];
-        $this->getJson($order)->assertOk()->assertJsonPath('receipt_store.name', 'Market One');
-        $this->postJson('/api/pos/checkout', $sale)->assertOk()->assertJsonPath('receipt_store.name', 'Market One');
+        $this->getJson($order)->assertOk()->assertJsonPath('receipt_store.name', 'Market One')->assertJsonPath('receipt_store.logo_url', $firstLogo);
+        $this->postJson('/api/pos/checkout', $sale)->assertOk()->assertJsonPath('receipt_store.name', 'Market One')->assertJsonPath('receipt_store.logo_url', $firstLogo);
 
         $lines = [['line' => 0, 'qty_milli' => 1000, 'restock' => true]];
         $quote = $this->postJson($order.'/refund-preview', compact('lines'))->assertOk()->json('quote');
         $refundBody = ['lines' => $lines, 'request_id' => (string) Str::uuid(), 'reason' => 'Returned', 'quote' => $quote];
         $refund = $this->postJson($order.'/refunds', $refundBody)->assertCreated()
-            ->assertJsonPath('receipt_store.name', 'Market Two')->assertJsonMissingPath('receipt_store.receipt_width_mm')->json();
-        $this->putJson(self::PATH, $this->settings(3, 'Market Three'))->assertOk();
-        $this->getJson('/api/pos/refunds/'.$refund['id'])->assertOk()->assertJsonPath('receipt_store.name', 'Market Two');
-        $this->postJson($order.'/refunds', $refundBody)->assertOk()->assertJsonPath('receipt_store.name', 'Market Two');
+            ->assertJsonPath('receipt_store.name', 'Market Two')->assertJsonPath('receipt_store.logo_url', $secondLogo)->assertJsonMissingPath('receipt_store.receipt_width_mm')->json();
+        $this->putJson(self::PATH, $this->settings(3, 'Market Three') + ['remove_logo' => true])->assertOk()->assertJsonPath('logo_url', null);
+        $this->getJson('/api/pos/refunds/'.$refund['id'])->assertOk()->assertJsonPath('receipt_store.name', 'Market Two')->assertJsonPath('receipt_store.logo_url', $secondLogo);
+        $this->postJson($order.'/refunds', $refundBody)->assertOk()->assertJsonPath('receipt_store.name', 'Market Two')->assertJsonPath('receipt_store.logo_url', $secondLogo);
     }
 }

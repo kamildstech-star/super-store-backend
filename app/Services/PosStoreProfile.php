@@ -22,6 +22,7 @@ final class PosStoreProfile
             'address' => $record->address,
             'phone' => $record->phone,
             'receipt_footer' => $record->receipt_footer,
+            'logo_url' => isset($record->logo_digest) ? '/api/pos/settings/logos/'.$record->logo_digest : null,
         ];
     }
 

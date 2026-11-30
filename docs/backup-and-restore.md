@@ -10,7 +10,8 @@ private; do not put it under `public` or run `storage:link` for it.
 Use **Settings → Backup & Restore → Download database backup (.sql)**. After
 one-time setup, a signed-in operator clicks once. The file goes to the browser's
 configured downloads folder (or its Save dialog). It contains the configured
-POS database's schema and rows. It does **not** include product image files.
+POS database's schema and rows, including saved store logos. It does **not**
+include uploaded product image files.
 Keep it private and move it out of Downloads to encrypted storage.
 
 - Use the localhost/XAMPP setup in steps 2–3 below for the matching dump
