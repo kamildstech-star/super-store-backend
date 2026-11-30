@@ -5,6 +5,61 @@ A usable recovery set has **both** the SQL dump and
 The database stores the image reference, not its bytes. The image directory is
 private; do not put it under `public` or run `storage:link` for it.
 
+## Optional: Settings → Backup & Restore button
+
+This button is off by default. Enable it only on a single-PC POS accessed at
+`http://localhost` or `http://127.0.0.1` (with your normal local frontend port).
+Do not forward the POS to a public reverse proxy, tunnel or port share.
+For a hosted, networked or multi-server POS, use the command-line method below.
+
+1. In the Windows filesystem, create a private encrypted backup destination
+   (for example `D:/POS-Backups`) outside XAMPP's web root, app checkout, product
+   storage and cloud-sync folders. Restrict access to yourself and the account
+   running PHP. Create a separate private config folder for the credential file.
+2. Create a local database backup account scoped to this POS schema, with only
+   the read/metadata privileges documented by your selected dump client
+   (typically `SELECT`, `SHOW VIEW` and `TRIGGER`). Do not reuse a root account.
+   In the separate private folder create a plain-text client options file,
+   accessible only to the account running PHP and authorized operators. On
+   Linux make it mode 600; on Windows restrict the file's ACL. Use UTF-8 without
+   BOM and copy neither this file nor its password into any backup.
+
+   ```ini
+   [client]
+   user=pos_backup
+   password="REPLACE_WITH_YOUR_LOCAL_BACKUP_ACCOUNT_PASSWORD"
+   ```
+
+3. Point Laravel at the local TCP DB (verify the `DB_HOST`, `DB_PORT` and
+   `DB_DATABASE` already in use; leave `DB_SOCKET` empty). In the backend
+   `.env`, add the following, adjusting paths to the actual drive and matching
+   MariaDB or MySQL dump tool. Run `php artisan config:clear`, then restart
+   the backend and local frontend. The backup button requires `APP_ENV=local`
+   and PHP process execution (`proc_open`).
+
+   ```dotenv
+   POS_LOCAL_BACKUP_ENABLED=true
+   POS_BACKUP_DIRECTORY="D:/POS-Backups"
+   POS_BACKUP_DUMP_BINARY="D:/xampp/mysql/bin/mysqldump.exe"
+   POS_BACKUP_CLIENT_OPTIONS="D:/POS-Private/mysql-backup.cnf"
+   ```
+
+4. Pause billing and all outside writers (workers, schedulers, external apps,
+   and manual SQL), leaving the POS and DB running for this step. Open
+   **Settings → Backup & Restore → Create backup**. Re-enter your current POS
+   password, acknowledge the write pause and click **Save backup**. The
+   application also blocks new POS write requests while collecting the
+   backup. Outside writers cannot be blocked by this button.
+5. The screen shows the saved local folder. It includes `database.sql`,
+   `database.sha256`, `manifest.json`, and `pos-product-images`. The browser
+   does not receive the files. Use that directory as `$backup` in step 2
+   below and verify the restore. There is no browser restore/import action.
+   For a larger dataset or a timeout, use the command-line method.
+
+The button verifies the copied image bytes and writes a SQL checksum; a save
+is **not** a verified restore. No backup is automatically sent anywhere. Keep
+retention and a second encrypted copy under your control.
+
 ## Before you start
 
 - Identify the exact backend checkout and running database from its local config.

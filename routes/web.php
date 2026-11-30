@@ -1,6 +1,8 @@
 <?php
 
 use App\Http\Controllers\PosAuthController;
+use App\Http\Controllers\PosBackupController;
+use App\Http\Middleware\GuardPosBackupWrites;
 use App\Http\Controllers\PosCashDrawerController;
 use App\Http\Controllers\PosRefundController;
 use App\Http\Controllers\PosCatalogController;
@@ -25,7 +27,10 @@ Route::prefix('api/pos')->group(function (): void {
         ->whereNumber('product')->where('filename', '[A-Za-z0-9]{40}\.(?:jpe?g|png|webp)')
         ->middleware(['auth', 'throttle:300,1'])->name('pos.product-image');
 
-    Route::middleware(['auth', 'throttle:120,1'])->group(function (): void {
+    Route::get('/settings/backup', [PosBackupController::class, 'status'])->middleware(['auth', 'throttle:30,1,pos-backup-status']);
+    Route::post('/settings/backup', [PosBackupController::class, 'store'])->middleware(['auth', 'throttle:5,1,pos-backup-create']);
+
+    Route::middleware(['auth', 'throttle:120,1', GuardPosBackupWrites::class])->group(function (): void {
         Route::post('/auth/logout', [PosAuthController::class, 'logout']);
         Route::get('/settings', [PosSettingsController::class, 'show']);
         Route::put('/settings', [PosSettingsController::class, 'update']);
