@@ -9,6 +9,7 @@ use App\Http\Controllers\PosInventoryController;
 use App\Http\Controllers\PosOrderController;
 use App\Http\Controllers\PosPurchaseReceiptController;
 use App\Http\Controllers\PosSalesReportController;
+use App\Http\Controllers\PosReportExportController;
 use App\Http\Controllers\PosSettingsController;
 use App\Http\Controllers\PosProductImageController;
 use App\Http\Controllers\PosSupplierPaymentController;
@@ -35,10 +36,12 @@ Route::prefix('api/pos')->group(function (): void {
         Route::post('/purchases', [PosPurchaseReceiptController::class, 'store']);
         Route::get('/purchases/{receipt}/payments', [PosSupplierPaymentController::class, 'index'])->whereNumber('receipt');
         Route::post('/purchases/{receipt}/payments', [PosSupplierPaymentController::class, 'store'])->whereNumber('receipt');
+        Route::post('/purchases/{receipt}/reconcile', [PosSupplierPaymentController::class, 'reconcile'])->whereNumber('receipt');
         Route::get('/suppliers/{supplier}/payments', [PosSupplierPaymentController::class, 'supplier'])->whereNumber('supplier');
         Route::get('/inventory', [PosInventoryController::class, 'index']);
         Route::get('/inventory/alerts', [PosInventoryController::class, 'alerts']);
         Route::get('/reports/sales', PosSalesReportController::class);
+        Route::get('/reports/export/{kind}', PosReportExportController::class)->whereIn('kind', ['sales', 'refunds', 'drawer-closings']);
         Route::get('/orders/{order}/return-options', [PosRefundController::class, 'options'])->whereNumber('order');
         Route::get('/orders/{order}/refunds', [PosRefundController::class, 'index'])->whereNumber('order');
         Route::post('/orders/{order}/refund-preview', [PosRefundController::class, 'preview'])->whereNumber('order');
@@ -52,6 +55,7 @@ Route::prefix('api/pos')->group(function (): void {
         Route::post('/cash-drawer/{session}/close', [PosCashDrawerController::class, 'close'])->whereNumber('session');
         Route::get('/inventory/{product}/movements', [PosInventoryController::class, 'movements'])->whereNumber('product');
         Route::post('/inventory/{product}/movements', [PosInventoryController::class, 'record'])->whereNumber('product');
+        Route::post('/inventory/{product}/cost-baseline', [PosInventoryController::class, 'initializeCost'])->whereNumber('product');
         Route::put('/inventory/{product}/threshold', [PosInventoryController::class, 'threshold'])->whereNumber('product');
         Route::post('/checkout', [PosOrderController::class, 'checkout']);
         Route::post('/orders/{order}/checkout', [PosOrderController::class, 'checkout'])->whereNumber('order');

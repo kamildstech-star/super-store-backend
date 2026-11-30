@@ -19,8 +19,15 @@ class PosPurchaseReceiptController extends Controller
     public function index(Request $request): JsonResponse
     {
         $filters = PosListing::filters($request);
-        $supplier = $request->validate(['supplier_id' => ['nullable', 'integer', 'min:1']])['supplier_id'] ?? null;
+        $selection = $request->validate([
+            'supplier_id' => ['nullable', 'integer', 'min:1'],
+            'untracked_only' => ['sometimes', 'boolean'],
+        ]);
+        $supplier = $selection['supplier_id'] ?? null;
         $query = PosPurchaseReceipt::query()->orderByDesc('id');
+        if ($selection['untracked_only'] ?? false) {
+            $query->where('payment_tracking', false);
+        }
         if ($supplier !== null) {
             $query->where('supplier_id', $supplier);
         }
@@ -129,7 +136,7 @@ class PosPurchaseReceiptController extends Controller
                 PosInventory::move($product, $actor, 'receipt', $line['quantity_milli'], 'Purchase receiving', [
                     'supplier_id' => $supplier->id, 'supplier_name' => $supplier->name,
                     'purchase_receipt_id' => $receipt->id,
-                ]);
+                ], $lineTotal);
                 $total += $lineTotal;
             }
             $receipt->forceFill(['total_minor' => $total, 'line_count' => count($lines)])->save();

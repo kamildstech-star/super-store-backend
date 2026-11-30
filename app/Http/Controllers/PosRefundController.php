@@ -8,6 +8,7 @@ use App\Models\PosRefund;
 use App\Models\PosStockMovement;
 use App\Services\PosCashDrawer;
 use App\Services\PosInventory;
+use App\Services\PosGrossMargin;
 use App\Services\PosStoreProfile;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -65,12 +66,23 @@ class PosRefundController extends Controller
             }
             $this->requireCashSale($sale);
             PosCashDrawer::requireSession($drawer, $session);
-            $lines = $this->plan($body, $this->available($sale, true));
+            $available = $this->available($sale, true);
+            $lines = $this->plan($body, $available);
             $quote = $this->quote($lines);
             if (! hash_equals($quote['quote'], $body['quote'])) {
                 throw new ConflictHttpException('Return availability or the refund amount changed. Review the refund again.');
             }
-            $refund = PosRefund::create([
+            // Cost snapshots don't affect the quoted cash amount or the retry fingerprint.
+            foreach ($lines as &$line) {
+                $original = $sale->lines[$line['line']]['cost_minor'] ?? null;
+                $row = $available[$line['line']];
+                $prior = $row['restocked_milli'];
+                $line['cost_reversal_minor'] = ! $line['restock'] ? 0 : ($original === null ? null :
+                    PosInventory::share($original, $prior + $line['qty_milli'], $row['sold_milli'])
+                    - PosInventory::share($original, $prior, $row['sold_milli']));
+            }
+            unset($line);
+            $refund = new PosRefund([
                 'order_id' => $sale->id, 'cash_session_id' => $session, 'user_id' => $actor->id, 'actor' => $actor->name,
                 'receipt_store' => PosStoreProfile::branding(),
                 'request_id' => $body['request_id'], 'fingerprint' => $fingerprint, 'reason' => $body['reason'],
@@ -80,10 +92,12 @@ class PosRefundController extends Controller
                     return $line;
                 }, $lines), 'posted_at' => now(),
             ]);
+            $refund->forceFill(PosGrossMargin::snapshot($lines, 'amount_minor', 'cost_reversal_minor'))->save();
             foreach ($lines as $line) {
                 if ($line['restock']) {
-                    $product = PosProduct::with('unit')->findOrFail($line['product_id']);
-                    PosInventory::move($product, $actor, 'return', $line['qty_milli'], 'Return #'.$refund->id.' for sale '.$sale->reference.($sale->business_date ? ' ('.$sale->business_date.')' : ''), ['refund_id' => $refund->id]);
+                    // A locking re-read observes the latest value, not an older InnoDB snapshot.
+                    $product = PosProduct::with('unit')->lockForUpdate()->findOrFail($line['product_id']);
+                    PosInventory::move($product, $actor, 'return', $line['qty_milli'], 'Return #'.$refund->id.' for sale '.$sale->reference.($sale->business_date ? ' ('.$sale->business_date.')' : ''), ['refund_id' => $refund->id], $line['cost_reversal_minor']);
                 }
             }
             PosCashDrawer::add($session, 'refunds_minor', (int) $quote['total_minor']);
@@ -119,18 +133,21 @@ class PosRefundController extends Controller
 
     private function available(PosOrder $sale, bool $lock = false): array
     {
-        $returned = [];
+        $returned = $restocked = [];
         foreach (PosRefund::query()->where('order_id', $sale->id)->pluck('lines') as $lines) {
             // A pluck from the Eloquent query applies the JSON cast.
             foreach ($lines as $line) {
                 $returned[$line['line']] = ($returned[$line['line']] ?? 0) + $line['qty_milli'];
+                if ($line['restock'] ?? false) {
+                    $restocked[$line['line']] = ($restocked[$line['line']] ?? 0) + $line['qty_milli'];
+                }
             }
         }
         $ids = PosStockMovement::query()->where('order_id', $sale->id)->where('type', 'sale')->pluck('product_id');
         $products = PosProduct::query()->with('unit')->whereIn('id', $ids)->orderBy('id')
             ->when($lock, fn ($query) => $query->lockForUpdate())->get()->keyBy('sku');
 
-        return array_map(function ($old, $index) use ($returned, $products) {
+        return array_map(function ($old, $index) use ($returned, $restocked, $products) {
             $sold = (int) round($old['qty'] * 1000);
             $product = $products->get($old['sku']);
             $sameUnit = $product && $product->unit->code === $old['unit'];
@@ -141,7 +158,7 @@ class PosRefundController extends Controller
 
             return [
                 'line' => $index, 'sku' => $old['sku'], 'name' => $old['name'], 'unit' => $old['unit'],
-                'sold_milli' => $sold, 'returned_milli' => $already, 'remaining_milli' => $sold - $already,
+                'sold_milli' => $sold, 'restocked_milli' => $restocked[$index] ?? 0, 'returned_milli' => $already, 'remaining_milli' => $sold - $already,
                 'step_milli' => $step, 'paid_minor' => (string) $old['total_minor'],
                 'product_id' => $product?->id, 'can_restock' => $sameUnit && $product->is_active,
                 'restock_step_milli' => $sameUnit ? 10 ** (3 - $product->unit->quantity_precision) : null,

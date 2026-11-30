@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\PosListing;
 use App\Services\PosCashDrawer;
 use App\Services\PosInventory;
+use App\Services\PosGrossMargin;
 use App\Services\PosOrderNumber;
 use App\Services\PosStoreProfile;
 use Illuminate\Http\JsonResponse;
@@ -164,14 +165,15 @@ class PosOrderController extends Controller
                     throw ValidationException::withMessages(['lines' => "{$line['name']} is unavailable or its unit changed. Remove it and add the current item before finalizing."]);
                 }
                 $attributes['lines'][$index]['quantity_precision'] = $product->unit->quantity_precision;
-                PosInventory::move($product, $user, 'sale', -(int) round($line['qty'] * 1000), 'Finalized sale', ['order_id' => $saved->id]);
+                $movement = PosInventory::move($product, $user, 'sale', -(int) round($line['qty'] * 1000), 'Finalized sale', ['order_id' => $saved->id]);
+                $attributes['lines'][$index]['cost_minor'] = $movement->cost_minor;
             }
 
             $saved->fill($attributes)->forceFill([
                 'finalized_at' => now(), 'checkout_id' => $checkoutId, 'payment_method' => $body['payment_method'], 'finalized_by' => $user->id,
                 'receipt_store' => PosStoreProfile::branding(),
                 'cash_session_id' => $cashSession, 'finalized_cashier' => $user->name, 'cash_received_minor' => $received, 'checkout_fingerprint' => $fingerprint,
-            ])->save();
+            ] + PosGrossMargin::snapshot($attributes['lines'], 'total_minor', 'cost_minor'))->save();
 
             PosCashDrawer::add($cashSession, 'sales_minor', $saved->total_minor);
 

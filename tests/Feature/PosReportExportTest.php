@@ -1,0 +1,164 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\PosOrder;
+use App\Models\PosProduct;
+use App\Models\PosSupplier;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
+use Tests\TestCase;
+
+class PosReportExportTest extends TestCase
+{
+    use RefreshDatabase {
+        refreshDatabase as private runTestMigrations;
+    }
+
+    public function refreshDatabase(): void
+    {
+        $driver = config('database.default');
+        $database = $this->app['db']->connection()->getDatabaseName();
+        if (! ($driver === 'sqlite' && $database === ':memory:')
+            && ! ($driver === 'mysql' && str_ends_with($database, '_test'))) {
+            throw new \RuntimeException('Use in-memory SQLite or a dedicated MySQL database ending in _test.');
+        }
+        $this->runTestMigrations();
+    }
+
+    private function csv(string $kind, string $query = ''): TestResponse
+    {
+        return $this->getJson('/api/pos/reports/export/'.$kind.($query === '' ? '' : '?'.$query));
+    }
+
+    private function rows(TestResponse $response): array
+    {
+        $response->assertOk()->assertHeader('Content-Type', 'text/csv; charset=UTF-8');
+        $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
+        $content = $response->streamedContent();
+        $this->assertStringStartsWith("\xEF\xBB\xBF", $content);
+        $this->assertStringEndsWith("\r\n", $content);
+        $handle = fopen('php://temp', 'w+b');
+        fwrite($handle, substr($content, 3));
+        rewind($handle);
+        $header = fgetcsv($handle, null, ',', '"', '');
+        $rows = [];
+        while (($row = fgetcsv($handle, null, ',', '"', '')) !== false) {
+            $rows[] = array_combine($header, $row);
+        }
+        fclose($handle);
+
+        return $rows;
+    }
+
+    public function test_exports_use_event_dates_and_keep_whole_shift_totals(): void
+    {
+        $this->seed();
+        $opener = User::create(['name' => 'مدیر, "A"', 'email' => 'opener@example.test', 'password' => 'sample-password']);
+        $closer = User::create(['name' => ' ＠Operator', 'email' => 'closer@example.test', 'password' => 'sample-password']);
+        $supplier = PosSupplier::create(['name' => 'Sample supplier']);
+        $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
+        $drawer = '/api/pos/cash-drawer';
+        $this->travelTo(now()->parse('2026-11-27 18:58:00', 'UTC'));
+        $shift = $this->actingAs($opener)->postJson($drawer.'/open', [
+            'request_id' => (string) Str::uuid(), 'opening_minor' => 100000,
+        ])->assertCreated()->json('id');
+        $receipt = $this->postJson('/api/pos/purchases', [
+            'request_id' => (string) Str::uuid(), 'supplier_id' => $supplier->id,
+            'lines' => [['product_id' => $product->id, 'unit_id' => $product->unit_id, 'quantity_milli' => 2000, 'unit_cost_minor' => 15000]],
+            'payment' => ['amount_minor' => 20000, 'source' => 'drawer', 'cash_session_id' => $shift],
+        ])->assertCreated()->json('id');
+        $this->postJson("/api/pos/purchases/$receipt/payments", [
+            'request_id' => (string) Str::uuid(), 'amount_minor' => 10000, 'source' => 'external',
+        ])->assertCreated();
+        $this->travelTo(now()->parse('2026-11-27 18:59:59', 'UTC'));
+        $lines = [['sku' => 'MIN-01', 'qty' => 2, 'price_minor' => 50000, 'discount' => 50]];
+        $sale = $this->postJson('/api/pos/checkout', [
+            'request_id' => (string) Str::uuid(), 'payment_method' => 'cash', 'cash_session_id' => $shift,
+            'cash_received_minor' => 60000, 'customer' => '=1+1, "مثال"', 'lines' => $lines,
+        ])->assertCreated()->json('id');
+        $this->postJson('/api/pos/orders', [
+            'request_id' => (string) Str::uuid(), 'lines' => $lines,
+        ])->assertCreated();
+
+        $this->travelTo(now()->parse('2026-11-27 19:00:00', 'UTC'));
+        $path = "/api/pos/orders/$sale";
+        $return = [['line' => 0, 'qty_milli' => 1000, 'restock' => true]];
+        $quote = $this->actingAs($closer)->postJson($path.'/refund-preview', ['lines' => $return])->assertOk()->json('quote');
+        $refund = $this->postJson($path.'/refunds', [
+            'request_id' => (string) Str::uuid(), 'reason' => 'Returned', 'quote' => $quote,
+            'cash_session_id' => $shift, 'lines' => $return,
+        ])->assertCreated()->json('id');
+        $snapshot = $this->getJson($drawer)->assertJsonPath('active.expected_minor', '105000')->json('active');
+        $this->postJson("$drawer/$shift/close", [
+            'request_id' => (string) Str::uuid(), 'revision' => $snapshot['revision'], 'counted_minor' => 104999,
+        ])->assertOk();
+        $this->postJson($drawer.'/open', [
+            'request_id' => (string) Str::uuid(), 'opening_minor' => 1,
+        ])->assertCreated();
+
+        $day1 = 'period=custom&from=2026-11-27&to=2026-11-27';
+        $day2 = 'period=custom&from=2026-11-28&to=2026-11-28';
+        $this->assertSame([], $this->rows($this->csv('sales', $day2)));
+        $this->assertSame([], $this->rows($this->csv('refunds', $day1)));
+        $this->assertSame([], $this->rows($this->csv('drawer-closings', $day1)));
+        $this->assertSame([[
+            'Order ID' => (string) $sale, 'Order reference' => '#0001', 'Order business date (PKT)' => '2026-11-27',
+            'Finalized at (PKT)' => '2026-11-27 23:59:59', 'Operator' => 'مدیر, "A"', 'Customer' => "'=1+1, \"مثال\"",
+            'Line count' => '1', 'Payment method' => 'cash', 'Shift ID' => (string) $shift,
+            'Gross sales (PKR)' => '1000.00', 'Discounts (PKR)' => '500.00', 'Sales after discounts (PKR)' => '500.00',
+            'Cash tendered (PKR)' => '600.00', 'Cash change (PKR)' => '100.00',
+        ]], $this->rows($this->csv('sales', 'period=yesterday')->assertDownload('pos-sales-2026-11-27-to-2026-11-27.csv')));
+        $this->assertSame([[
+            'Refund ID' => (string) $refund, 'Refund reference' => 'RF-'.str_pad((string) $refund, 3, '0', STR_PAD_LEFT), 'Original order ID' => (string) $sale,
+            'Original order reference' => '#0001', 'Original order business date (PKT)' => '2026-11-27',
+            'Posted at (PKT)' => '2026-11-28 00:00:00', 'Operator' => "' ＠Operator",
+            'Shift ID' => (string) $shift, 'Cash refund (PKR)' => '250.00',
+        ]], $this->rows($this->csv('refunds', $day2)));
+        $this->assertSame([[
+            'Shift ID' => (string) $shift, 'Opened at (PKT)' => '2026-11-27 23:58:00', 'Closed at (PKT)' => '2026-11-28 00:00:00',
+            'Opened by' => 'مدیر, "A"', 'Closed by' => "' ＠Operator", 'Opening cash (PKR)' => '1000.00',
+            'Cash sales (PKR)' => '500.00', 'Cash refunds (PKR)' => '250.00', 'Cash in (PKR)' => '0.00', 'Cash out (PKR)' => '200.00',
+            'Expected cash (PKR)' => '1050.00', 'Counted cash (PKR)' => '1049.99', 'Variance (counted minus expected, PKR)' => '-0.01',
+        ]], $this->rows($this->csv('drawer-closings')));
+        $this->getJson('/api/pos/reports/sales?period=custom&from=2026-11-27&to=2026-11-28')
+            ->assertJsonPath('summary.sales_after_discount_minor', '50000')
+            ->assertJsonPath('summary.refunds_minor', '25000')->assertJsonPath('summary.net_sales_minor', '25000');
+    }
+
+    public function test_csv_is_authenticated_validated_and_not_paginated_or_filtered_by_operator(): void
+    {
+        $this->csv('sales')->assertUnauthorized();
+        $first = User::create(['name' => 'Operator A', 'email' => 'first@example.test', 'password' => 'sample-password']);
+        $second = User::create(['name' => 'Operator B', 'email' => 'second@example.test', 'password' => 'sample-password']);
+        $this->actingAs($first);
+        $this->csv('sales', 'period=custom&from=2024-01-01&to=2025-01-01')->assertUnprocessable()->assertJsonValidationErrors('to');
+        $this->csv('sales', 'period=custom&from=2024-01-02&to=2024-01-01')->assertUnprocessable()->assertJsonValidationErrors('to');
+        $this->csv('refunds', 'period=custom&from=2024-02-30')->assertUnprocessable()->assertJsonValidationErrors(['from', 'to']);
+        $this->csv('unknown')->assertNotFound();
+        $this->assertSame([], $this->rows($this->csv('sales', 'period=custom&from=2024-01-01&to=2024-12-31')));
+
+        $period = 'period=custom&from=2026-11-28&to=2026-11-28';
+        foreach (range(1, 251) as $i) {
+            $owner = $i === 251 ? $second : $first;
+            $order = PosOrder::create([
+                'user_id' => $owner->id, 'request_id' => (string) Str::uuid(), 'cashier' => $owner->name,
+                'line_count' => 0, 'total_minor' => 0, 'lines' => [],
+            ]);
+            DB::table('pos_orders')->where('id', $order->id)->update([
+                'finalized_by' => $owner->id, 'finalized_at' => '2026-11-28 18:59:59',
+            ]);
+        }
+        $this->getJson('/api/pos/reports/sales?'.$period.'&per_page=15&page=2')
+            ->assertJsonPath('meta.total', 251)->assertJsonCount(15, 'data');
+        $rows = $this->rows($this->csv('sales', $period.'&per_page=15&page=2&cashier_id='.$first->id));
+        $this->assertCount(251, $rows);
+        $this->assertCount(251, array_unique(array_column($rows, 'Order ID')));
+        $this->assertSame($second->name, $rows[250]['Operator']);
+        $this->assertSame('', $rows[250]['Cash tendered (PKR)']);
+        $this->assertSame('unrecorded', $rows[250]['Payment method']);
+    }
+}

@@ -107,3 +107,16 @@ Run the additive supplier payment migration before using the matching frontend. 
 - `GET/POST /api/pos/purchases/{receipt}/payments` lists or records installments. POST also requires an original UUID `request_id`. Amounts are positive integer paisa and cannot exceed the outstanding balance.
 - `GET /api/pos/suppliers/{supplier}/payments` returns tracked cost/paid/balance totals, the count of untracked older receipts, and paginated payment history. Supplier lists show tracked balances.
 - Drawer payments require the same active shift and enough expected cash. They create a linked cash-out entry and invalidate stale closing counts. Payments outside the drawer leave it unchanged. These endpoints record payments only and do not transfer money. If a response is uncertain, retry the exact request and check whether cash already changed hands before paying again.
+
+## Backup and restore
+
+Use the [backup and isolated restore runbook](docs/backup-and-restore.md) to capture the
+MySQL/MariaDB database and private product images together. The read-only
+`pos:recovery-manifest` command verifies a restored copy against the source without
+exposing business rows in the verification output.
+
+### Gross margin and inventory costing
+
+- New Purchase Receiving receipts add the actual line acquisition cost to a moving weighted-average pool. Checkout snapshots allocated cost; current cost and future receipts cannot rewrite old sales.
+- Existing positive stock is unvalued until its verified **total acquisition cost** is recorded in **Inventory → Verify stock cost**, with a count/evidence reference. This entry is audited; it changes neither units nor cash. A positive manual adjustment without cost (or restocking a legacy sale whose cost is unknown) makes the combined pool unvalued. Depleting it to zero resets the pool; the next priced purchase can then establish known cost.
+- A resellable refund reverses a proportion of the original sale's cost on the refund posting day. A non-restocked refund reduces revenue only. Older transactions and unknown-cost lines are excluded from the known-cost margin and marked **Partial**. This is a gross margin before operating expenses and inventory write-off adjustments, not net profit or drawer cash.

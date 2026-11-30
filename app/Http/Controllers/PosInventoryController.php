@@ -32,7 +32,7 @@ class PosInventoryController extends Controller
         $filters = PosListing::filters($request);
         $request->validate(['low_stock' => ['sometimes', 'boolean'], 'status' => ['sometimes', 'in:active,archived']]);
         $products = PosProduct::with('unit:id,code,quantity_precision')
-            ->select(['id', 'sku', 'name', 'internal_code', 'barcode', 'unit_id', 'supplier_id', 'stock_milli', 'low_stock_milli', 'is_active'])
+            ->select(['id', 'sku', 'name', 'internal_code', 'barcode', 'unit_id', 'supplier_id', 'stock_milli', 'low_stock_milli', 'stock_value_minor', 'cost_revision', 'is_active'])
             ->orderBy('name')->orderBy('id');
         if (($term = $filters['q'] ?? '') !== '') {
             $products->where(fn ($query) => PosListing::whereContains($query, ['name', 'sku', 'internal_code', 'barcode'], $term));
@@ -73,7 +73,7 @@ class PosInventoryController extends Controller
             $item = PosProduct::lockForUpdate()->findOrFail($product);
             $existing = PosStockMovement::where('product_id', $product)->where('request_id', $body['request_id'])->first();
             if ($existing) {
-                abort_unless($existing->user_id === $request->user()->id, 409);
+                abort_unless($existing->user_id === $request->user()->id && $existing->type !== 'valuation', 409);
 
                 return response()->json($existing);
             }
@@ -89,6 +89,39 @@ class PosInventoryController extends Controller
             ]);
 
             return response()->json($movement, 201);
+        }, 3);
+    }
+
+    public function initializeCost(Request $request, int $product): JsonResponse
+    {
+        $body = $request->validate([
+            'request_id' => ['required', 'uuid'],
+            'expected_revision' => ['required', 'integer', 'between:0,9000000000000000'],
+            'total_minor' => ['required', 'integer', 'between:0,'.PosInventory::MAX_VALUE_MINOR],
+            'evidence' => ['required', 'string', 'max:240'],
+            'verified' => ['accepted'],
+        ]);
+
+        return DB::transaction(function () use ($request, $product, $body) {
+            $item = PosProduct::query()->lockForUpdate()->findOrFail($product);
+            $actor = $request->user();
+            $value = (int) $body['total_minor'];
+            $revision = (int) $body['expected_revision'];
+            $existing = PosStockMovement::where('product_id', $product)->where('request_id', $body['request_id'])->first();
+            if ($existing) {
+                abort_unless($existing->user_id === $actor->id && $existing->type === 'valuation'
+                    && $existing->cost_minor === $value && $existing->reason === $body['evidence']
+                    && $existing->cost_revision_after === $revision + 1, 409, 'This request reference was used for different stock data.');
+
+                return response()->json($existing);
+            }
+            abort_unless($item->cost_revision === $revision, 409, 'Stock changed. Refresh Inventory and verify the current quantity and cost.');
+            if ($item->stock_milli <= 0 || $item->stock_value_minor !== null) {
+                throw ValidationException::withMessages(['total_minor' => 'A value can only be set for on-hand stock without a verified cost.']);
+            }
+            $valuation = PosInventory::initializeValue($item, $actor, $value, $body['evidence'], $body['request_id']);
+
+            return response()->json($valuation, 201);
         }, 3);
     }
 

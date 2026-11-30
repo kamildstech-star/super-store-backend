@@ -7,6 +7,7 @@ use App\Models\PosPurchaseReceipt;
 use App\Models\PosSupplier;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -102,4 +103,81 @@ class PosSupplierPaymentTest extends TestCase
             ->assertJsonPath('summary.untracked_receipts', 1)->assertJsonPath('summary.tracked_receipts', 2)->assertJsonPath('meta.total', 3);
         $this->getJson('/api/pos/management/suppliers?q=Fixture')->assertJsonPath('data.0.supplier_balance_minor', '6000');
     }
+
+    public function test_legacy_supplier_reconciliation_requires_evidence_and_never_reposts_a_movement(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-29 18:20:00 UTC'));
+        $this->seed();
+        $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
+        $supplier = PosSupplier::create(['name' => 'Legacy supplier']);
+        $actor = User::create(['name' => 'Fixture manager', 'email' => 'manager@example.test', 'password' => 'fixture-password']);
+        $another = User::create(['name' => 'Another user', 'email' => 'another@example.test', 'password' => 'fixture-password']);
+        $purchases = '/api/pos/purchases';
+        $ledger = '/api/pos/suppliers/'.$supplier->id.'/payments';
+        $drawer = '/api/pos/cash-drawer';
+        $this->actingAs($actor);
+        $newReceipt = fn () => $this->postJson($purchases, [
+            'request_id' => (string) Str::uuid(),
+            'supplier_id' => $supplier->id,
+            'lines' => [['product_id' => $product->id, 'unit_id' => $product->unit_id, 'quantity_milli' => 1000, 'unit_cost_minor' => 6000]],
+        ])->assertCreated()->json('id');
+        $legacy = $newReceipt();
+        $verifiedUnpaid = $newReceipt();
+        $untracked = $newReceipt();
+        PosPurchaseReceipt::whereIn('id', [$legacy, $verifiedUnpaid, $untracked])->update(['payment_tracking' => false]);
+
+        $this->travelTo(Carbon::parse('2026-11-29 19:10:00 UTC')); // November 30 in Pakistan
+        $shift = $this->postJson($drawer.'/open', ['request_id' => (string) Str::uuid(), 'opening_minor' => 10000])->assertCreated()->json();
+        $this->getJson($purchases.'?untracked_only=1&supplier_id='.$supplier->id)->assertJsonPath('meta.total', 3);
+        $this->getJson($ledger)->assertJsonPath('summary.balance_minor', '0')->assertJsonPath('summary.untracked_receipts', 3);
+        $path = $purchases.'/'.$legacy.'/reconcile';
+        $body = [
+            'request_id' => (string) Str::uuid(), 'paid_minor' => 2300,
+            'confirmed' => true, 'evidence_as_of' => '2026-11-30', 'evidence_reference' => 'Supplier statement #45',
+        ];
+
+        $this->postJson($path, array_replace($body, ['evidence_reference' => ' ']))->assertUnprocessable()->assertJsonValidationErrors('evidence_reference');
+        $this->postJson($path, array_replace($body, ['confirmed' => false]))->assertUnprocessable()->assertJsonValidationErrors('confirmed');
+        $this->postJson($path, array_replace($body, ['evidence_as_of' => '2026-11-28']))->assertUnprocessable()->assertJsonValidationErrors('evidence_as_of');
+        $this->postJson($path, array_replace($body, ['evidence_as_of' => '2026-12-01']))->assertUnprocessable()->assertJsonValidationErrors('evidence_as_of');
+        $this->postJson($path, array_replace($body, ['paid_minor' => 6001]))->assertUnprocessable()->assertJsonValidationErrors('paid_minor');
+        $this->postJson($path, $body + ['source' => 'drawer', 'cash_session_id' => $shift['id']])->assertUnprocessable();
+        $this->getJson($purchases.'/'.$legacy)->assertJsonPath('payment_status', 'untracked')->assertJsonPath('balance_minor', null);
+
+        $entry = $this->postJson($path, $body)->assertCreated()
+            ->assertJsonPath('source', 'historical')->assertJsonPath('evidence_as_of', '2026-11-30')
+            ->assertJsonPath('amount_minor', 2300)->assertJsonPath('note', 'Supplier statement #45')
+            ->assertJsonPath('actor', 'Fixture manager')->assertJsonPath('cash_session_id', null)
+            ->assertJsonPath('cash_movement_id', null)->json('id');
+        $this->postJson($path, $body)->assertOk()->assertJsonPath('id', $entry);
+        $this->postJson($path, array_replace($body, ['paid_minor' => 2200]))->assertConflict();
+        $this->postJson($path, array_replace($body, ['request_id' => (string) Str::uuid()]))->assertConflict();
+        $this->actingAs($another)->postJson($path, $body)->assertConflict();
+        $this->actingAs($actor);
+        $this->getJson($purchases.'/'.$legacy)->assertJsonPath('payment_status', 'partial')->assertJsonPath('balance_minor', 3700);
+        $this->getJson($purchases.'/'.$legacy.'/payments')->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $entry);
+        $this->getJson($ledger)->assertJsonPath('summary.balance_minor', '3700')->assertJsonPath('summary.untracked_receipts', 2);
+
+        $this->postJson($purchases.'/'.$verifiedUnpaid.'/reconcile', array_replace($body, [
+            'request_id' => (string) Str::uuid(), 'paid_minor' => 0, 'evidence_reference' => 'Verified no payments on supplier statement #46',
+        ]))->assertCreated();
+        $this->getJson($purchases.'/'.$verifiedUnpaid)->assertJsonPath('payment_status', 'unpaid')->assertJsonPath('balance_minor', 6000);
+        $this->getJson($purchases.'?untracked_only=1&supplier_id='.$supplier->id)->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $untracked);
+
+        $this->assertDatabaseCount('pos_stock_movements', 3);
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+        $this->getJson($drawer)->assertJsonPath('active.expected_minor', '10000')->assertJsonPath('active.revision', $shift['revision']);
+
+        $this->postJson($purchases.'/'.$legacy.'/payments', [
+            'request_id' => (string) Str::uuid(), 'amount_minor' => 3700, 'source' => 'external',
+        ])->assertCreated();
+        $this->postJson($path, $body)->assertOk()->assertJsonPath('id', $entry);
+        $this->getJson($purchases.'/'.$legacy)->assertJsonPath('payment_status', 'paid')->assertJsonPath('balance_minor', 0);
+        $this->getJson($ledger)->assertJsonPath('summary.paid_minor', '6000')->assertJsonPath('summary.balance_minor', '6000')
+            ->assertJsonPath('summary.untracked_receipts', 1)->assertJsonPath('meta.total', 3);
+        $this->assertSame(3000, $product->fresh()->stock_milli);
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+        $this->travelBack();
+    }
+
 }
