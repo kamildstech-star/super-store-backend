@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\PosProduct;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class PosCatalogTest extends TestCase
@@ -65,6 +66,34 @@ class PosCatalogTest extends TestCase
             ->assertJsonCount(15, 'products')
             ->assertJsonPath('products.0.price_minor', 7300)
             ->assertJsonMissing(['sku' => 'COL-02']);
+    }
+
+    public function test_stock_adjustment_retries_match_the_original_entry(): void
+    {
+        $this->seed();
+        $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
+        $start = $product->stock_milli;
+        $path = "/api/pos/inventory/{$product->id}/movements";
+        $body = [
+            'request_id' => (string) Str::uuid(),
+            'type' => 'adjustment',
+            'quantity' => 2,
+            'reason' => 'Stock count',
+        ];
+
+        $this->postJson($path, $body)->assertCreated()->assertJsonPath('delta_milli', 2000);
+        $this->postJson($path, array_replace($body, ['quantity' => '2.000']))
+            ->assertOk()->assertJsonPath('delta_milli', 2000);
+        $this->postJson($path, array_replace($body, ['quantity' => 3]))->assertConflict();
+        $this->postJson($path, array_replace($body, ['reason' => 'A different count']))->assertConflict();
+        $this->postJson($path, array_replace($body, ['type' => 'damage']))->assertConflict();
+        $this->assertSame($start + 2000, $product->refresh()->stock_milli);
+
+        $damage = array_replace($body, ['request_id' => (string) Str::uuid(), 'type' => 'damage', 'quantity' => 1]);
+        $this->postJson($path, $damage)->assertCreated()->assertJsonPath('delta_milli', -1000);
+        $this->postJson($path, $damage)->assertOk()->assertJsonPath('delta_milli', -1000);
+        $this->assertSame($start + 1000, $product->refresh()->stock_milli);
+        $this->assertDatabaseCount('pos_stock_movements', 2);
     }
 
     public function test_cors_allows_the_dev_frontend_but_not_an_unknown_origin(): void

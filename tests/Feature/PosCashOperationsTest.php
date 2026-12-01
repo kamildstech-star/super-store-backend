@@ -313,6 +313,34 @@ class PosCashOperationsTest extends TestCase
         $this->assertSame(3000, PosProduct::where('sku', 'MIN-01')->firstOrFail()->stock_milli);
     }
 
+    public function test_stock_rejection_can_be_closed_before_retrying_the_same_cart(): void
+    {
+        $this->seed();
+        $this->actingAs($this->cashier());
+        $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
+        $product->forceFill(['stock_milli' => 0])->save();
+        $body = $this->cashSale(50000) + ['recoverable' => true];
+        $id = $body['request_id'];
+        $recovery = '/api/pos/checkout-recovery';
+
+        $this->postJson($recovery, ['id' => $id])->assertCreated();
+        $this->postJson('/api/pos/checkout', $body)->assertUnprocessable()->assertJsonValidationErrors('quantity');
+        $this->assertDatabaseCount('pos_orders', 0);
+        $this->assertDatabaseCount('pos_stock_movements', 0);
+        $this->postJson($recovery."/$id", ['action' => 'close'])->assertJsonPath('attempt.state', 'closed');
+        $this->getJson($recovery)->assertJsonPath('attempt', null);
+
+        $product->forceFill(['stock_milli' => 2000])->save();
+        $next = (string) Str::uuid();
+        $this->postJson($recovery, ['id' => $next])->assertCreated();
+        $this->postJson('/api/pos/checkout', $body)->assertConflict();
+        $this->postJson('/api/pos/checkout', array_replace($body, ['request_id' => $next]))
+            ->assertCreated()->assertJsonPath('change_minor', 50000);
+        $this->assertDatabaseCount('pos_orders', 1);
+        $this->assertDatabaseCount('pos_stock_movements', 1);
+        $this->assertSame(1000, $product->refresh()->stock_milli);
+    }
+
     public function test_closing_unrecorded_draft_checkout_fences_delayed_submit_and_allows_a_new_attempt(): void
     {
         $this->seed();

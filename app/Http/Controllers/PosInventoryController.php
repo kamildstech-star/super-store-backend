@@ -69,11 +69,19 @@ class PosInventoryController extends Controller
             throw ValidationException::withMessages(['quantity' => $type === 'adjustment' ? 'Enter a nonzero adjustment.' : 'Enter a positive quantity.']);
         }
 
-        return DB::transaction(function () use ($request, $product, $body, $type, $delta) {
+        $delta = $type === 'damage' ? -$delta : $delta;
+        $supplierId = isset($body['supplier_id']) ? (int) $body['supplier_id'] : null;
+
+        return DB::transaction(function () use ($request, $product, $body, $type, $delta, $supplierId) {
             $item = PosProduct::lockForUpdate()->findOrFail($product);
             $existing = PosStockMovement::where('product_id', $product)->where('request_id', $body['request_id'])->first();
             if ($existing) {
-                abort_unless($existing->user_id === $request->user()->id && $existing->type !== 'valuation', 409);
+                abort_unless($existing->user_id === $request->user()->id
+                    && $existing->type === $type
+                    && $existing->delta_milli === $delta
+                    && $existing->supplier_id === $supplierId
+                    && $existing->reason === $body['reason'],
+                    409, 'This request reference was used for different stock data. Check movement history before making another entry.');
 
                 return response()->json($existing);
             }
@@ -83,8 +91,8 @@ class PosInventoryController extends Controller
             if ($type === 'opening' && PosStockMovement::where('product_id', $product)->exists()) {
                 throw ValidationException::withMessages(['type' => 'Opening stock is only for the first movement. Use an adjustment instead.']);
             }
-            $supplier = isset($body['supplier_id']) ? PosSupplier::findOrFail($body['supplier_id']) : null;
-            $movement = PosInventory::move($item, $request->user(), $type, $type === 'damage' ? -$delta : $delta, $body['reason'], [
+            $supplier = $supplierId !== null ? PosSupplier::findOrFail($supplierId) : null;
+            $movement = PosInventory::move($item, $request->user(), $type, $delta, $body['reason'], [
                 'request_id' => $body['request_id'], 'supplier_id' => $supplier?->id, 'supplier_name' => $supplier?->name,
             ]);
 
