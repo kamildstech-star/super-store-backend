@@ -10,6 +10,7 @@ use App\Services\PosListing;
 use App\Services\PosCashDrawer;
 use App\Services\PosInventory;
 use App\Services\PosGrossMargin;
+use App\Services\PosSaleAmounts;
 use App\Services\PosOrderNumber;
 use App\Services\PosStoreProfile;
 use Illuminate\Http\JsonResponse;
@@ -172,6 +173,7 @@ class PosOrderController extends Controller
             $saved->fill($attributes)->forceFill([
                 'finalized_at' => now(), 'checkout_id' => $checkoutId, 'payment_method' => $body['payment_method'], 'finalized_by' => $user->id,
                 'receipt_store' => PosStoreProfile::branding(),
+                'gross_minor' => PosSaleAmounts::grossMinor($attributes['lines']),
                 'cash_session_id' => $cashSession, 'finalized_cashier' => $user->name, 'cash_received_minor' => $received, 'checkout_fingerprint' => $fingerprint,
             ] + PosGrossMargin::snapshot($attributes['lines'], 'total_minor', 'cost_minor'))->save();
 

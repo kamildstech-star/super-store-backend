@@ -122,3 +122,12 @@ exposing business rows in the verification output.
 - A resellable refund reverses a proportion of the original sale's cost on the refund posting day. A non-restocked refund reduces revenue only. Older transactions and unknown-cost lines are excluded from the known-cost margin and marked **Partial**. This is a gross margin before operating expenses and inventory write-off adjustments, not net profit or drawer cash.
 
 Enable the optional loopback-only **Settings → Backup & Restore** button using the [local setup instructions](docs/backup-and-restore.md). The manual cold backup remains available and is preferred for large or networked stores.
+
+### Sales report totals migration
+
+When deploying the sales-report optimization to an existing database, stop the
+POS API before running `php artisan migrate`, then restart it. The migration adds
+a nullable gross-total snapshot and backfills finalized sales in batches from
+their original saved line items; no current catalog prices are used. Drafts stay
+unchanged. On large databases allow time for the one-time backfill. If it is
+interrupted, rerun the migration. No reseed or frontend build is required.

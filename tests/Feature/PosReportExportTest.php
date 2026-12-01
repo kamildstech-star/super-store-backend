@@ -7,6 +7,7 @@ use App\Models\PosProduct;
 use App\Models\PosSupplier;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -79,7 +80,8 @@ class PosReportExportTest extends TestCase
         $sale = $this->postJson('/api/pos/checkout', [
             'request_id' => (string) Str::uuid(), 'payment_method' => 'cash', 'cash_session_id' => $shift,
             'cash_received_minor' => 60000, 'customer' => '=1+1, "مثال"', 'lines' => $lines,
-        ])->assertCreated()->json('id');
+        ])->assertCreated()->assertJsonMissingPath('gross_minor')->json('id');
+        $this->assertSame(100000, PosOrder::findOrFail($sale)->gross_minor);
         $this->postJson('/api/pos/orders', [
             'request_id' => (string) Str::uuid(), 'lines' => $lines,
         ])->assertCreated();
@@ -160,5 +162,58 @@ class PosReportExportTest extends TestCase
         $this->assertSame($second->name, $rows[250]['Operator']);
         $this->assertSame('', $rows[250]['Cash tendered (PKR)']);
         $this->assertSame('unrecorded', $rows[250]['Payment method']);
+    }
+
+    public function test_report_backfill_preserves_rounding_and_paginates_details_in_sql(): void
+    {
+        $owner = User::create(['name' => 'Operator A', 'email' => 'report@example.test', 'password' => 'sample-password']);
+        $this->actingAs($owner);
+        $make = fn () => PosOrder::create([
+            'user_id' => $owner->id, 'request_id' => (string) Str::uuid(), 'cashier' => $owner->name,
+            'line_count' => 2, 'total_minor' => 1, 'lines' => [
+                ['qty' => 0.5, 'price_minor' => 1], ['qty' => 0.5, 'price_minor' => 1],
+            ],
+        ]);
+        $legacy = $make();
+        $snapshot = $make();
+        $draft = $make();
+        $date = '2026-11-30 19:00:00';
+        $legacy->forceFill(['finalized_at' => $date, 'finalized_by' => $owner->id])->save();
+        $snapshot->forceFill(['finalized_at' => $date, 'finalized_by' => $owner->id, 'gross_minor' => 2, 'payment_method' => 'cash'])->save();
+        $outOfRange = $make();
+        $outOfRange->forceFill(['finalized_at' => '2026-11-30 18:59:59', 'gross_minor' => 2])->save();
+
+        $uri = '/api/pos/reports/sales?period=custom&from=2026-12-01&to=2026-12-01&per_page=1&page=2';
+        $before = $this->getJson($uri)->assertOk()
+            ->assertJsonPath('summary.gross_minor', '4')->assertJsonPath('summary.discount_minor', '2')
+            ->assertJsonPath('summary.net_sales_minor', '2')->assertJsonPath('margin.unresolved_events', 2)
+            ->assertJsonPath('meta.total', 2)->assertJsonPath('data.0.id', $legacy->id)
+            ->assertJsonPath('payments.0.method', 'cash')->assertJsonPath('payments.1.method', 'unrecorded')->json();
+
+        // Rerunning an interrupted MySQL backfill must be safe once the column exists.
+        $migration = require database_path('migrations/2026_12_01_000018_snapshot_pos_order_gross.php');
+        $legacyBefore = $legacy->refresh()->getRawOriginal();
+        $migration->up();
+        $migration->up();
+        $this->assertSame(2, $legacy->refresh()->gross_minor);
+        $this->assertSame(Arr::except($legacyBefore, ['gross_minor']), Arr::except($legacy->getRawOriginal(), ['gross_minor']));
+        $this->assertNull($draft->refresh()->gross_minor);
+
+        DB::enableQueryLog();
+        try {
+            $this->getJson($uri)->assertOk()->assertExactJson($before);
+            $sql = array_column(DB::getQueryLog(), 'query');
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        $this->assertDoesNotMatchRegularExpression('/\blines\b/i', implode("\n", $sql));
+        $this->assertMatchesRegularExpression('/order by .*limit 1 offset 1/i', implode("\n", $sql));
+
+        $this->getJson($uri.'&cashier_id='.$owner->id)->assertOk()->assertExactJson($before);
+        $this->getJson($uri.'&cashier_id=999999')->assertOk()->assertJsonPath('meta.total', 0)
+            ->assertJsonPath('summary.gross_minor', '0')->assertJsonPath('cashiers.0.id', $owner->id);
+        $this->getJson(str_replace('page=2', 'page=3', $uri))->assertOk()
+            ->assertJsonCount(0, 'data')->assertJsonPath('meta.from', null)->assertJsonPath('meta.total', 2);
     }
 }

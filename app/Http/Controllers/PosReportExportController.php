@@ -55,10 +55,11 @@ final class PosReportExportController extends Controller
                 'pos_orders.id', 'pos_orders.business_date', 'pos_orders.daily_number', 'pos_orders.finalized_at',
                 'pos_orders.finalized_cashier', 'finalizer.name as cashier_name', 'pos_orders.customer',
                 'pos_orders.line_count', 'pos_orders.payment_method', 'pos_orders.cash_session_id',
-                'pos_orders.lines', 'pos_orders.total_minor', 'pos_orders.cash_received_minor',
-            ])->lazyById(250, 'pos_orders.id', 'id');
+                'pos_orders.gross_minor', 'pos_orders.total_minor', 'pos_orders.cash_received_minor',
+            ])->selectRaw('CASE WHEN pos_orders.gross_minor IS NULL THEN pos_orders.`lines` END AS `lines`')
+            ->lazyById(250, 'pos_orders.id', 'id');
         foreach ($orders as $order) {
-            $gross = PosSaleAmounts::grossMinor($order->lines);
+            $gross = $order->gross_minor ?? PosSaleAmounts::grossMinor($order->lines);
             yield [
                 $order->id, $order->reference, $order->business_date ?? '', self::pkt($order->finalized_at),
                 self::text($order->finalized_cashier ?: $order->cashier_name), self::text($order->customer), $order->line_count,

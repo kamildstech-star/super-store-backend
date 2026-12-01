@@ -7,29 +7,6 @@ use Brick\Math\RoundingMode;
 
 final class PosGrossMargin
 {
-    private BigInteger $revenue;
-    private BigInteger $cogs;
-    private int $unresolved = 0;
-
-    public function __construct()
-    {
-        $this->revenue = BigInteger::zero();
-        $this->cogs = BigInteger::zero();
-    }
-
-    // A null aggregate marks a pre-feature transaction; do not backfill from today's costs.
-    public function record(?int $revenue, ?int $cost, ?int $missingLines, bool $refund = false): void
-    {
-        if ($missingLines === null || $missingLines > 0) {
-            $this->unresolved++;
-        }
-        if ($revenue === null || $cost === null) {
-            return;
-        }
-        $this->revenue = $this->revenue->plus($refund ? -$revenue : $revenue);
-        $this->cogs = $this->cogs->plus($refund ? -$cost : $cost);
-    }
-
     public static function snapshot(array $lines, string $amountKey, string $costKey): array
     {
         $revenue = $cost = $missing = 0;
@@ -45,19 +22,19 @@ final class PosGrossMargin
         return ['costed_revenue_minor' => $revenue, 'cogs_minor' => $cost, 'uncosted_lines' => $missing];
     }
 
-    public function summary(int $netSales): array
+    public static function summarize(BigInteger $revenue, BigInteger $cogs, int $unresolved, BigInteger $netSales): array
     {
-        $profit = $this->revenue->minus($this->cogs);
+        $profit = $revenue->minus($cogs);
 
         return [
-            'complete' => $this->unresolved === 0,
-            'unresolved_events' => $this->unresolved,
-            'costed_net_revenue_minor' => (string) $this->revenue,
-            'unresolved_net_revenue_minor' => (string) BigInteger::of($netSales)->minus($this->revenue),
-            'net_cogs_minor' => (string) $this->cogs,
+            'complete' => $unresolved === 0,
+            'unresolved_events' => $unresolved,
+            'costed_net_revenue_minor' => (string) $revenue,
+            'unresolved_net_revenue_minor' => (string) $netSales->minus($revenue),
+            'net_cogs_minor' => (string) $cogs,
             'gross_margin_minor' => (string) $profit,
-            'gross_margin_bps' => $this->unresolved === 0 && $this->revenue->isPositive()
-                ? (string) $profit->multipliedBy(10000)->dividedBy($this->revenue, RoundingMode::HalfUp) : null,
+            'gross_margin_bps' => $unresolved === 0 && $revenue->isPositive()
+                ? (string) $profit->multipliedBy(10000)->dividedBy($revenue, RoundingMode::HalfUp) : null,
         ];
     }
 }
