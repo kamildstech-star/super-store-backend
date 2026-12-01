@@ -7,8 +7,10 @@ use App\Models\PosPurchaseReceipt;
 use App\Models\PosSupplier;
 use App\Services\PosCashDrawer;
 use App\Services\PosInventory;
-use App\Services\PosSupplierPayments;
 use App\Services\PosListing;
+use App\Services\PosSupplierInvoice;
+use App\Services\PosSupplierPayments;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -75,6 +77,7 @@ class PosPurchaseReceiptController extends Controller
         $key = strtolower($body['request_id']);
         $supplierId = (int) $body['supplier_id'];
         $invoice = $body['invoice_reference'] ?? null;
+        $invoiceKey = PosSupplierInvoice::key($invoice);
         $note = $body['note'] ?? null;
         $lines = array_map(fn ($line) => [
             'product_id' => (int) $line['product_id'],
@@ -97,7 +100,7 @@ class PosPurchaseReceiptController extends Controller
             return $this->replay($existing, $actor->id, $hash);
         }
 
-        return DB::transaction(function () use ($actor, $key, $supplierId, $invoice, $note, $lines, $hash, $payment) {
+        return DB::transaction(function () use ($actor, $key, $supplierId, $invoice, $invoiceKey, $note, $lines, $hash, $payment) {
             $drawer = ($payment['source'] ?? null) === 'drawer' ? PosCashDrawer::lock() : null;
             $supplier = PosSupplier::lockForUpdate()->find($supplierId);
             if (!$supplier) {
@@ -108,11 +111,24 @@ class PosPurchaseReceiptController extends Controller
             DB::table('pos_purchase_receipts')->upsert([[
                 'request_id' => $key, 'payload_hash' => $hash, 'supplier_id' => $supplier->id,
                 'supplier_name' => $supplier->name, 'user_id' => $actor->id, 'actor' => $actor->name,
-                'invoice_reference' => $invoice, 'note' => $note, 'payment_tracking' => true, 'created_at' => $now, 'updated_at' => $now,
+                'invoice_reference' => $invoice, 'invoice_key' => $invoiceKey, 'note' => $note, 'payment_tracking' => true, 'created_at' => $now, 'updated_at' => $now,
             ]], ['request_id'], ['request_id']);
             $receipt = PosPurchaseReceipt::where('request_id', $key)->lockForUpdate()->firstOrFail();
             if ($receipt->line_count > 0) {
                 return $this->replay($receipt, $actor->id, $hash);
+            }
+
+            if ($invoiceKey !== null) {
+                $duplicate = PosPurchaseReceipt::query()->where('supplier_id', $supplier->id)
+                    ->where('invoice_key', $invoiceKey)->where('id', '!=', $receipt->id)
+                    ->orderBy('id')->lockForUpdate()->first(['id']);
+                if ($duplicate !== null) {
+                    throw new HttpResponseException(response()->json([
+                        'message' => 'This supplier invoice or delivery reference is already posted. Review the existing receipt before receiving more stock.',
+                        'code' => 'duplicate_supplier_invoice',
+                        'receipt_id' => $duplicate->id,
+                    ], 409));
+                }
             }
 
             $products = PosProduct::with('unit')->whereIn('id', array_column($lines, 'product_id'))

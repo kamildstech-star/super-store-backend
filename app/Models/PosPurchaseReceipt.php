@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class PosPurchaseReceipt extends Model
 {
-    protected $hidden = ['request_id', 'payload_hash', 'user_id', 'updated_at'];
+    protected $hidden = ['request_id', 'payload_hash', 'invoice_key', 'user_id', 'updated_at'];
 
     protected $casts = ['total_minor' => 'integer', 'line_count' => 'integer', 'paid_minor' => 'integer', 'payment_tracking' => 'boolean'];
 

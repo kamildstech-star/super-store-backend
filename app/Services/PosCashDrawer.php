@@ -16,9 +16,14 @@ final class PosCashDrawer
         return DB::table('pos_cash_drawers')->where('id', 1)->lockForUpdate()->first();
     }
 
+    public static function requiresOpenShift(bool $trackingEnabled): bool
+    {
+        return $trackingEnabled || (bool) config('pos.require_open_cash_shift', true);
+    }
+
     public static function requireSession(object $drawer, ?int $expected): ?int
     {
-        if (! $drawer->tracking_enabled && $expected === null) {
+        if (! self::requiresOpenShift((bool) $drawer->tracking_enabled) && $expected === null) {
             return null;
         }
         if ($drawer->active_session_id === null || (int) $drawer->active_session_id !== $expected) {

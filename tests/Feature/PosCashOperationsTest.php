@@ -178,7 +178,7 @@ class PosCashOperationsTest extends TestCase
         $second = $this->cashier('other@example.test');
         PosProduct::where('sku', 'MIN-01')->update(['stock_milli' => 9000]);
         $base = '/api/pos/cash-drawer';
-        $this->actingAs($first)->getJson($base)->assertExactJson(['active' => null, 'tracking_enabled' => false]);
+        $this->actingAs($first)->getJson($base)->assertExactJson(['active' => null, 'tracking_enabled' => false, 'requires_open_shift' => false]);
 
         $this->travelTo(now()->parse('2026-11-27 18:59:00', 'UTC'));
         $open = ['request_id' => (string) Str::uuid(), 'opening_minor' => 200000];
@@ -219,7 +219,7 @@ class PosCashOperationsTest extends TestCase
         $this->postJson($base."/$shift/close", array_replace($close, ['revision' => $before]))->assertConflict();
         $proof = $this->postJson($base."/$shift/close", $close)->assertOk()
             ->assertJsonPath('expected_minor', '280000')->assertJsonPath('variance_minor', '-2000')->assertJsonPath('closed_by', $second->id)->json();
-        $this->getJson($base)->assertExactJson(['active' => null, 'tracking_enabled' => true]);
+        $this->getJson($base)->assertExactJson(['active' => null, 'tracking_enabled' => true, 'requires_open_shift' => true]);
         $this->getJson($base.'/history')->assertJsonPath('data.0.variance_minor', '-2000');
         $this->getJson($moves)->assertJsonPath('total', 2);
         $this->postJson($moves, $cashIn)->assertOk()->assertExactJson($move);
@@ -311,6 +311,37 @@ class PosCashOperationsTest extends TestCase
         $this->assertDatabaseCount('pos_orders', 1);
         $this->assertDatabaseCount('pos_stock_movements', 1);
         $this->assertSame(3000, PosProduct::where('sku', 'MIN-01')->firstOrFail()->stock_milli);
+    }
+
+    public function test_live_mode_requires_first_open_shift_without_rewriting_old_sales_or_replays(): void
+    {
+        $this->seed();
+        $this->actingAs($this->cashier());
+        $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
+        $product->forceFill(['stock_milli' => 4000])->save();
+        $drawer = '/api/pos/cash-drawer';
+        $path = '/api/pos/checkout';
+        $old = $this->cashSale(10000);
+        $legacy = $this->postJson($path, $old)->assertCreated()->assertJsonPath('cash_session_id', null)->json('id');
+
+        config(['pos.require_open_cash_shift' => true]);
+        $this->getJson($drawer)->assertExactJson(['tracking_enabled' => false, 'requires_open_shift' => true, 'active' => null]);
+        $this->postJson($path, $old)->assertOk()->assertJsonPath('id', $legacy);
+        [$refund] = $this->draftRefund($legacy);
+        $this->postJson("/api/pos/orders/$legacy/refunds", $refund)->assertConflict();
+        $attempt = $this->cashSale(10000);
+        $this->postJson($path, $attempt)->assertConflict();
+        $this->assertDatabaseCount('pos_orders', 1);
+        $this->assertDatabaseCount('pos_refunds', 0);
+        $this->assertSame(3000, $product->refresh()->stock_milli);
+
+        $start = $this->postJson($drawer.'/open', [
+            'request_id' => (string) Str::uuid(), 'opening_minor' => 50000,
+        ])->assertCreated()->json('id');
+        $this->postJson($path, array_replace($attempt, ['cash_session_id' => $start]))
+            ->assertCreated()->assertJsonPath('cash_session_id', $start);
+        $this->getJson($drawer)->assertJsonPath('active.sales_minor', '10000');
+        $this->assertDatabaseHas('pos_orders', ['id' => $legacy, 'cash_session_id' => null]);
     }
 
     public function test_stock_rejection_can_be_closed_before_retrying_the_same_cart(): void

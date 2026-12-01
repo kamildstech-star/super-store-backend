@@ -19,7 +19,11 @@ class PosCashDrawerController extends Controller
         $enabled = (bool) $status->tracking_enabled;
         unset($status->tracking_enabled);
 
-        return response()->json(['tracking_enabled' => $enabled, 'active' => $status->id ? PosCashDrawer::summary($status) : null])
+        return response()->json([
+            'tracking_enabled' => $enabled,
+            'requires_open_shift' => PosCashDrawer::requiresOpenShift($enabled),
+            'active' => $status->id ? PosCashDrawer::summary($status) : null,
+        ])
             ->header('Cache-Control', 'no-store');
     }
 

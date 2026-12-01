@@ -87,6 +87,38 @@ class PosPurchaseReceivingTest extends TestCase
         $this->deleteJson('/api/pos/management/suppliers/'.$actual->id)->assertConflict();
     }
 
+    public function test_duplicate_invoice_returns_existing_receipt_without_reposting_stock_or_payments(): void
+    {
+        $this->seed();
+        $actor = User::create(['name' => 'Receiving clerk', 'email' => 'receiving@example.test', 'password' => 'fixture-password']);
+        $supplier = PosSupplier::create(['name' => 'Supplier A']);
+        $other = PosSupplier::create(['name' => 'Supplier B']);
+        $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
+        $stock = $product->stock_milli;
+        $body = [
+            'request_id' => (string) Str::uuid(),
+            'supplier_id' => $supplier->id,
+            'invoice_reference' => 'Inv   71',
+            'lines' => [$this->line($product, 5000, 10000)],
+            'payment' => ['amount_minor' => 20000, 'source' => 'external'],
+        ];
+
+        $receipt = $this->actingAs($actor)->postJson(self::API, $body)->assertCreated()
+            ->assertJsonMissingPath('invoice_key')->assertJsonPath('balance_minor', 30000)->json('id');
+        $this->postJson(self::API, $body)->assertOk()->assertJsonPath('id', $receipt);
+        $newKey = array_replace($body, ['request_id' => (string) Str::uuid(), 'invoice_reference' => ' inv 71 ']);
+        $this->postJson(self::API, $newKey)->assertConflict()
+            ->assertJsonPath('code', 'duplicate_supplier_invoice')->assertJsonPath('receipt_id', $receipt);
+        $this->assertDatabaseCount('pos_purchase_receipts', 1);
+        $this->assertDatabaseCount('pos_purchase_receipt_lines', 1);
+        $this->assertDatabaseCount('pos_supplier_payments', 1);
+        $this->assertSame($stock + 5000, $product->fresh()->stock_milli);
+
+        $this->postJson(self::API, array_replace($newKey, ['supplier_id' => $other->id]))->assertCreated();
+        $this->postJson(self::API, array_replace($newKey, ['request_id' => (string) Str::uuid(), 'invoice_reference' => 'DEL-72']))->assertCreated();
+        $this->assertSame($stock + 15000, $product->fresh()->stock_milli);
+    }
+
     public function test_invalid_line_rolls_back_all_stock_and_receipt_and_allows_corrected_submission(): void
     {
         $this->seed();
