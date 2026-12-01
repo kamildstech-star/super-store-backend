@@ -236,4 +236,105 @@ class PosCashOperationsTest extends TestCase
         $this->assertDatabaseCount('pos_stock_movements', 3);
         $this->assertDatabaseCount('pos_refunds', 1);
     }
+    public function test_tracked_payouts_cannot_overdraw_and_exact_successful_replays_still_work(): void
+    {
+        $this->seed();
+        $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
+        $product->forceFill(['stock_milli' => 2000])->save();
+        $this->actingAs($this->cashier());
+        $sale = $this->postJson('/api/pos/checkout', $this->cashSale(50000))->assertCreated()->json('id');
+        $base = '/api/pos/cash-drawer';
+        $shift = $this->postJson($base.'/open', [
+            'request_id' => (string) Str::uuid(), 'opening_minor' => 10000,
+        ])->assertCreated()->json('id');
+        $move = ['request_id' => (string) Str::uuid(), 'kind' => 'out', 'amount_minor' => 10001, 'reason' => 'Store expense'];
+        $this->postJson("$base/$shift/movements", $move)->assertUnprocessable()->assertJsonValidationErrors('amount_minor');
+        [$refund] = $this->draftRefund($sale, 1000, true, $shift);
+        $path = "/api/pos/orders/$sale/refunds";
+        $this->postJson($path, $refund)->assertUnprocessable()->assertJsonValidationErrors('amount_minor');
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+        $this->assertDatabaseCount('pos_refunds', 0);
+        $this->assertSame(1000, $product->refresh()->stock_milli);
+        $this->getJson($base)->assertJsonPath('active.expected_minor', '10000');
+
+        $move['amount_minor'] = 10000;
+        $this->postJson("$base/$shift/movements", $move)->assertCreated();
+        $this->postJson("$base/$shift/movements", [
+            'request_id' => (string) Str::uuid(), 'kind' => 'in', 'amount_minor' => 50000, 'reason' => 'Added refund float',
+        ])->assertCreated();
+        $original = $this->postJson($path, $refund)->assertCreated()->json();
+        $this->assertSame(2000, $product->refresh()->stock_milli);
+        $revision = $this->getJson($base)->assertJsonPath('active.expected_minor', '0')->json('active.revision');
+        $this->postJson("$base/$shift/close", [
+            'request_id' => (string) Str::uuid(), 'revision' => $revision, 'counted_minor' => 0,
+        ])->assertOk()->assertJsonPath('variance_minor', '0');
+        $this->postJson("$base/$shift/movements", $move)->assertOk();
+        $this->postJson($path, $refund)->assertOk()->assertExactJson($original);
+        $this->assertDatabaseCount('pos_refunds', 1);
+        $this->assertDatabaseCount('pos_cash_movements', 2);
+        $this->assertSame(2000, $product->refresh()->stock_milli);
+    }
+
+    public function test_committed_checkout_survives_login_change_without_duplicate_sale_or_stock(): void
+    {
+        $this->seed();
+        $actor = $this->cashier();
+        $other = $this->cashier('other-counter@example.test');
+        PosProduct::where('sku', 'MIN-01')->update(['stock_milli' => 4000]);
+        $recovery = '/api/pos/checkout-recovery';
+        $this->getJson($recovery)->assertUnauthorized();
+        $this->actingAs($actor);
+        $shift = $this->postJson('/api/pos/cash-drawer/open', [
+            'request_id' => (string) Str::uuid(), 'opening_minor' => 10000,
+        ])->assertCreated()->json('id');
+        $body = $this->cashSale(50000, shift: $shift) + ['recoverable' => true, 'customer' => null, 'customer_id' => null, 'note' => null];
+        $id = $body['request_id'];
+        $this->postJson('/api/pos/checkout', $body)->assertConflict();
+        $this->postJson($recovery, ['id' => $id])->assertCreated()->assertJsonPath('attempt.state', 'pending');
+        $this->postJson($recovery."/$id", ['action' => 'acknowledge'])->assertJsonPath('attempt.state', 'pending');
+        $sale = $this->postJson('/api/pos/checkout', $body)->assertCreated()->assertJsonPath('change_minor', 50000)->json();
+        $this->postJson('/api/pos/auth/logout')->assertOk();
+        $this->getJson($recovery)->assertUnauthorized();
+        $this->postJson('/api/pos/auth/login', ['email' => $actor->email, 'password' => 'fixture-password'])->assertOk();
+        $this->getJson($recovery)->assertJsonPath('attempt.sale_id', $sale['id'])
+            ->assertJsonPath('attempt.state', 'committed')->assertHeader('Cache-Control', 'no-store, private');
+        $this->postJson($recovery."/$id", ['action' => 'close'])->assertJsonPath('attempt.state', 'committed');
+        $this->getJson('/api/pos/orders/'.$sale['id'])->assertExactJson($sale);
+        $this->postJson('/api/pos/checkout', $body)->assertOk()->assertExactJson($sale);
+        $this->postJson('/api/pos/checkout', $this->cashSale(10000, shift: $shift))->assertConflict();
+        $this->actingAs($other)->getJson($recovery)->assertJsonPath('attempt', null);
+        $this->getJson($recovery."/$id")->assertNotFound();
+        $this->postJson($recovery."/$id", ['action' => 'acknowledge'])->assertNotFound();
+        $this->actingAs($actor)->postJson($recovery."/$id", ['action' => 'acknowledge'])->assertJsonPath('attempt.state', 'acknowledged');
+        $this->getJson($recovery)->assertJsonPath('attempt', null);
+        $this->getJson('/api/pos/cash-drawer')->assertJsonPath('active.expected_minor', '60000');
+        $this->assertDatabaseCount('pos_orders', 1);
+        $this->assertDatabaseCount('pos_stock_movements', 1);
+        $this->assertSame(3000, PosProduct::where('sku', 'MIN-01')->firstOrFail()->stock_milli);
+    }
+
+    public function test_closing_unrecorded_draft_checkout_fences_delayed_submit_and_allows_a_new_attempt(): void
+    {
+        $this->seed();
+        $this->actingAs($this->cashier());
+        PosProduct::where('sku', 'MIN-01')->update(['stock_milli' => 2000]);
+        $body = $this->cashSale(50000) + ['recoverable' => true];
+        $draft = $this->postJson('/api/pos/orders', $body)->assertCreated()->json();
+        $path = '/api/pos/orders/'.$draft['id'].'/checkout';
+        $id = (string) Str::uuid();
+        $recovery = '/api/pos/checkout-recovery';
+        $body += ['revision' => $draft['revision'], 'checkout_id' => $id];
+        $this->postJson($recovery, ['id' => $id, 'draft_id' => $draft['id']])->assertCreated();
+        $this->postJson($recovery, ['id' => $id])->assertConflict();
+        $this->postJson($recovery."/$id", ['action' => 'close'])->assertJsonPath('attempt.state', 'closed');
+        $this->postJson($path, $body)->assertConflict();
+        $this->getJson('/api/pos/orders/'.$draft['id'])->assertJsonPath('finalized_at', null);
+        $this->assertDatabaseCount('pos_stock_movements', 0);
+
+        $next = (string) Str::uuid();
+        $this->postJson($recovery, ['id' => $next, 'draft_id' => $draft['id']])->assertCreated();
+        $this->postJson($path, array_replace($body, ['checkout_id' => $next]))->assertOk()->assertJsonPath('id', $draft['id']);
+        $this->getJson($recovery)->assertJsonPath('attempt.sale_id', $draft['id']);
+        $this->assertDatabaseCount('pos_stock_movements', 1);
+    }
 }

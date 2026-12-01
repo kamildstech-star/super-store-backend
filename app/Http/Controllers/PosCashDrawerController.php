@@ -84,6 +84,9 @@ class PosCashDrawerController extends Controller
                 return response()->json($this->movement($past));
             }
             PosCashDrawer::requireSession($drawer, $session);
+            if ($data['kind'] === 'out') {
+                PosCashDrawer::requireAvailableCash($session, (int) $data['amount_minor']);
+            }
             $id = DB::table('pos_cash_movements')->insertGetId($data + [
                 'session_id' => $session, 'user_id' => $actor->id, 'actor' => $actor->name, 'posted_at' => now(),
             ]);

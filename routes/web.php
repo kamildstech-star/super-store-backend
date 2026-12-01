@@ -4,6 +4,7 @@ use App\Http\Controllers\PosAuthController;
 use App\Http\Controllers\PosBackupController;
 use App\Http\Middleware\GuardPosBackupWrites;
 use App\Http\Controllers\PosCashDrawerController;
+use App\Http\Controllers\PosCheckoutRecoveryController;
 use App\Http\Controllers\PosRefundController;
 use App\Http\Controllers\PosCatalogController;
 use App\Http\Controllers\PosManagementController;
@@ -64,6 +65,10 @@ Route::prefix('api/pos')->group(function (): void {
         Route::post('/inventory/{product}/movements', [PosInventoryController::class, 'record'])->whereNumber('product');
         Route::post('/inventory/{product}/cost-baseline', [PosInventoryController::class, 'initializeCost'])->whereNumber('product');
         Route::put('/inventory/{product}/threshold', [PosInventoryController::class, 'threshold'])->whereNumber('product');
+        Route::get('/checkout-recovery', [PosCheckoutRecoveryController::class, 'active']);
+        Route::post('/checkout-recovery', [PosCheckoutRecoveryController::class, 'prepare']);
+        Route::get('/checkout-recovery/{id}', [PosCheckoutRecoveryController::class, 'show'])->whereUuid('id');
+        Route::post('/checkout-recovery/{id}', [PosCheckoutRecoveryController::class, 'resolve'])->whereUuid('id');
         Route::post('/checkout', [PosOrderController::class, 'checkout']);
         Route::post('/orders/{order}/checkout', [PosOrderController::class, 'checkout'])->whereNumber('order');
         Route::get('/orders', [PosOrderController::class, 'index']);

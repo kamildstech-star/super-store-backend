@@ -44,10 +44,7 @@ final class PosSupplierPayments
         $movement = null;
         if ($payment['source'] === 'drawer') {
             $session = PosCashDrawer::requireSession($drawer, $payment['cash_session_id']);
-            $shift = DB::table('pos_cash_sessions')->find($session);
-            if (PosCashDrawer::expected($shift) < $amount) {
-                throw ValidationException::withMessages(['amount_minor' => 'The open drawer does not have enough expected cash.']);
-            }
+            PosCashDrawer::requireAvailableCash($session, $amount);
             $movement = DB::table('pos_cash_movements')->insertGetId([
                 'session_id' => $session, 'user_id' => $actor->id, 'actor' => $actor->name,
                 'request_id' => (string) Str::uuid(), 'kind' => 'out', 'amount_minor' => $amount,

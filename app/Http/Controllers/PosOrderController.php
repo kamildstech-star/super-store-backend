@@ -8,6 +8,7 @@ use App\Models\PosProduct;
 use App\Models\User;
 use App\Services\PosListing;
 use App\Services\PosCashDrawer;
+use App\Services\PosCheckoutRecovery;
 use App\Services\PosInventory;
 use App\Services\PosGrossMargin;
 use App\Services\PosSaleAmounts;
@@ -110,6 +111,7 @@ class PosOrderController extends Controller
     {
         $body = $request->validate([
             'payment_method' => ['required', 'in:cash,card,bank_transfer'],
+            'recoverable' => ['sometimes', 'boolean'],
             'cash_session_id' => ['nullable', 'integer', 'min:1'],
             'cash_received_minor' => ['required_if:payment_method,cash', 'prohibited_unless:payment_method,cash', 'integer', 'between:0,9000000000000000'],
         ] + ($order === null ? ['request_id' => ['required', 'uuid']] : ['revision' => ['required', 'string', 'size:64'], 'checkout_id' => ['required', 'uuid']]) + $this->orderRules());
@@ -119,6 +121,12 @@ class PosOrderController extends Controller
             $user = $request->user();
             $checkoutId = $body['checkout_id'] ?? $body['request_id'];
             $fingerprint = $this->fingerprint('checkout', $body);
+            $attempt = PosCheckoutRecovery::find(strtolower($checkoutId));
+            if ($attempt) {
+                PosCheckoutRecovery::validateTarget($attempt, $user->id, $order);
+            } elseif ($body['recoverable'] ?? false) {
+                abort(409, 'Prepare this checkout again before sending a sale.');
+            }
             if ($order !== null) {
                 $saved = PosOrder::query()->lockForUpdate()->findOrFail($order);
             } else {
@@ -135,6 +143,9 @@ class PosOrderController extends Controller
                 return $saved->checkout_id === $checkoutId && hash_equals($original, $fingerprint)
                     ? response()->json($this->detail($saved))
                     : $this->submissionConflict($saved);
+            }
+            if (! $attempt && PosCheckoutRecovery::active($user->id)->lockForUpdate()->first()) {
+                abort(409, 'Resolve the previous checkout before starting another sale.');
             }
             // Accept only exact replays of old non-cash receipts, never a new non-cash sale.
             if ($body['payment_method'] !== 'cash') {
@@ -178,6 +189,9 @@ class PosOrderController extends Controller
             ] + PosGrossMargin::snapshot($attributes['lines'], 'total_minor', 'cost_minor'))->save();
 
             PosCashDrawer::add($cashSession, 'sales_minor', $saved->total_minor);
+            if ($attempt) {
+                PosCheckoutRecovery::transition($attempt->id, 'committed', ['sale_id' => $saved->id]);
+            }
 
             return response()->json($this->detail($saved), $order === null ? 201 : 200);
         }, 3);

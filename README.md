@@ -131,3 +131,18 @@ a nullable gross-total snapshot and backfills finalized sales in batches from
 their original saved line items; no current catalog prices are used. Drafts stay
 unchanged. On large databases allow time for the one-time backfill. If it is
 interrupted, rerun the migration. No reseed or frontend build is required.
+
+### Checkout recovery and tracked drawer outflows
+
+Deploy and migrate the backend before updating the register. Updated registers
+reserve a checkout attempt before finalizing payment. Attempts belong to the
+signed-in operator and contain only the identifier, state, and order links;
+the server does not store a second copy of the checkout payload. A committed
+attempt remains visible after re-login until its receipt is reviewed. An
+unrecorded attempt can be closed; a delayed request cannot finalize a closed
+attempt. Existing pre-update sales remain accessible from Orders.
+
+Cash-out, tracked cash refunds, and drawer-funded supplier payments must fit the
+expected cash in the active shift. When necessary, record real cash-in before a
+payout. This does not rewrite old drawer totals or change outside-drawer
+payments. An already-recorded payout can still be replayed safely.

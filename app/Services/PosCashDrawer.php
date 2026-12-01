@@ -28,6 +28,15 @@ final class PosCashDrawer
         return $expected;
     }
 
+    // Call only after requiring the active session under the shared drawer transaction lock.
+    public static function requireAvailableCash(?int $session, int $amount): void
+    {
+        if ($session !== null && $amount > 0
+            && self::expected(DB::table('pos_cash_sessions')->where('id', $session)->lockForUpdate()->first()) < $amount) {
+            throw ValidationException::withMessages(['amount_minor' => 'The drawer does not have enough expected cash. Record cash-in first.']);
+        }
+    }
+
     public static function add(?int $session, string $field, int $amount): void
     {
         if ($session !== null) {

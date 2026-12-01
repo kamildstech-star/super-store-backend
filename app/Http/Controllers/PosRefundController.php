@@ -72,6 +72,7 @@ class PosRefundController extends Controller
             if (! hash_equals($quote['quote'], $body['quote'])) {
                 throw new ConflictHttpException('Return availability or the refund amount changed. Review the refund again.');
             }
+            PosCashDrawer::requireAvailableCash($session, (int) $quote['total_minor']);
             // Cost snapshots don't affect the quoted cash amount or the retry fingerprint.
             foreach ($lines as &$line) {
                 $original = $sale->lines[$line['line']]['cost_minor'] ?? null;
