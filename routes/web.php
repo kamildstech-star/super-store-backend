@@ -4,6 +4,7 @@ use App\Http\Controllers\PosAuthController;
 use App\Http\Controllers\PosBackupController;
 use App\Http\Middleware\GuardPosBackupWrites;
 use App\Http\Controllers\PosCashDrawerController;
+use App\Http\Controllers\PosCashRecoveryController;
 use App\Http\Controllers\PosCheckoutRecoveryController;
 use App\Http\Controllers\PosRefundController;
 use App\Http\Controllers\PosCatalogController;
@@ -55,6 +56,10 @@ Route::prefix('api/pos')->group(function (): void {
         Route::post('/orders/{order}/refund-preview', [PosRefundController::class, 'preview'])->whereNumber('order');
         Route::post('/orders/{order}/refunds', [PosRefundController::class, 'store'])->whereNumber('order');
         Route::get('/refunds/{refund}', [PosRefundController::class, 'show'])->whereNumber('refund');
+        Route::get('/cash-recovery', [PosCashRecoveryController::class, 'active']);
+        Route::post('/cash-recovery', [PosCashRecoveryController::class, 'prepare']);
+        Route::get('/cash-recovery/{id}', [PosCashRecoveryController::class, 'show'])->whereUuid('id');
+        Route::post('/cash-recovery/{id}', [PosCashRecoveryController::class, 'resolve'])->whereUuid('id');
         Route::get('/cash-drawer', [PosCashDrawerController::class, 'status']);
         Route::get('/cash-drawer/history', [PosCashDrawerController::class, 'history']);
         Route::post('/cash-drawer/open', [PosCashDrawerController::class, 'open']);

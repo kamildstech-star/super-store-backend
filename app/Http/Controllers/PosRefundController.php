@@ -7,12 +7,12 @@ use App\Models\PosProduct;
 use App\Models\PosRefund;
 use App\Models\PosStockMovement;
 use App\Services\PosCashDrawer;
+use App\Services\PosCashAttempt;
 use App\Services\PosInventory;
 use App\Services\PosGrossMargin;
 use App\Services\PosStoreProfile;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
@@ -51,8 +51,7 @@ class PosRefundController extends Controller
     {
         $body = $this->input($request, true);
 
-        return DB::transaction(function () use ($request, $order, $body): JsonResponse {
-            $drawer = PosCashDrawer::lock();
+        return PosCashAttempt::run($request->user()->id, $body['request_id'], 'refund', $order, function ($drawer) use ($request, $order, $body): JsonResponse {
             $actor = $request->user();
             $sale = PosOrder::query()->lockForUpdate()->findOrFail($order);
             $session = isset($body['cash_session_id']) ? (int) $body['cash_session_id'] : null;
@@ -104,7 +103,7 @@ class PosRefundController extends Controller
             PosCashDrawer::add($session, 'refunds_minor', (int) $quote['total_minor']);
 
             return response()->json($refund->receipt($sale), 201);
-        }, 3);
+        });
     }
 
     private function requireCashSale(PosOrder $order): void

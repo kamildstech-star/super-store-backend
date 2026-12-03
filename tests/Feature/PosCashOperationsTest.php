@@ -51,6 +51,102 @@ class PosCashOperationsTest extends TestCase
         ], $quote['total_minor']];
     }
 
+    public function test_cash_recovery_locates_the_original_movement_and_preserves_exactly_one_balance_change(): void
+    {
+        $path = '/api/pos/cash-recovery';
+        $this->getJson($path)->assertUnauthorized();
+        $actor = $this->cashier();
+        $other = $this->cashier('other@example.test');
+        $this->actingAs($actor);
+        $shift = $this->postJson('/api/pos/cash-drawer/open', [
+            'request_id' => (string) Str::uuid(), 'opening_minor' => 100000,
+        ])->assertCreated()->json('id');
+
+        $key = (string) Str::uuid();
+        $attempt = ['id' => $key, 'kind' => 'move', 'target_id' => $shift];
+        $this->postJson($path, $attempt)->assertOk()->assertJsonPath('attempt.state', 'pending');
+        $this->postJson($path, array_replace($attempt, ['id' => (string) Str::uuid()]))
+            ->assertOk()->assertJsonPath('attempt.id', $key);
+        $this->actingAs($other)->getJson($path.'/'.$key)->assertNotFound();
+        $this->postJson($path.'/'.$key, ['action' => 'close'])->assertNotFound();
+        $this->getJson($path)->assertJsonPath('attempt', null);
+
+        $move = ['request_id' => $key, 'amount_minor' => 5000, 'kind' => 'in', 'reason' => 'Fixture change float'];
+        $movements = "/api/pos/cash-drawer/$shift/movements";
+        $id = $this->actingAs($actor)->postJson($movements, $move)->assertCreated()->json('id');
+        $this->getJson($path)->assertJsonPath('attempt.state', 'committed')->assertJsonPath('attempt.result.id', $id);
+        $this->postJson($path.'/'.$key, ['action' => 'close'])->assertJsonPath('attempt.result.id', $id);
+        $this->postJson($movements, $move)->assertOk()->assertJsonPath('id', $id);
+        $this->postJson($movements, array_replace($move, ['amount_minor' => 5100]))->assertConflict();
+        $this->assertDatabaseCount('pos_cash_movements', 1);
+        $this->getJson('/api/pos/cash-drawer')->assertJsonPath('active.expected_minor', '105000');
+        $this->postJson($path.'/'.$key, ['action' => 'acknowledge'])->assertJsonPath('attempt.state', 'committed');
+        $this->getJson($path)->assertJsonPath('attempt', null);
+        $this->getJson($path.'/'.$key)->assertJsonPath('attempt.result.id', $id);
+    }
+
+    public function test_fenced_and_stale_cash_references_cannot_post_later(): void
+    {
+        $actor = $this->cashier();
+        $this->actingAs($actor);
+        $recovery = '/api/pos/cash-recovery';
+        $opening = (string) Str::uuid();
+        $this->postJson($recovery, ['id' => $opening, 'kind' => 'open', 'target_id' => null])
+            ->assertOk()->assertJsonPath('attempt.state', 'pending');
+        $this->postJson($recovery.'/'.$opening, ['action' => 'close'])->assertJsonPath('attempt.state', 'closed');
+        $this->postJson('/api/pos/cash-drawer/open', ['request_id' => $opening, 'opening_minor' => 100000])->assertConflict();
+        $this->postJson('/api/pos/cash-drawer/open', ['request_id' => strtoupper($opening), 'opening_minor' => 100000])->assertConflict();
+        $this->assertDatabaseCount('pos_cash_sessions', 0);
+        $shift = $this->postJson('/api/pos/cash-drawer/open', [
+            'request_id' => (string) Str::uuid(), 'opening_minor' => 100000,
+        ])->assertCreated()->json('id');
+        $key = (string) Str::uuid();
+        $this->postJson($recovery, ['id' => $key, 'kind' => 'close', 'target_id' => $shift])->assertOk();
+        $this->postJson("/api/pos/cash-drawer/$shift/movements", [
+            'request_id' => (string) Str::uuid(), 'kind' => 'in', 'amount_minor' => 5000, 'reason' => 'Fixture change float',
+        ])->assertCreated();
+        $payload = ['request_id' => $key, 'counted_minor' => 100000, 'revision' => 0];
+        $this->postJson("/api/pos/cash-drawer/$shift/close", $payload)->assertConflict();
+        $this->getJson($recovery.'/'.$key)->assertJsonPath('attempt.state', 'closed')
+            ->assertJsonPath('attempt.message', 'Cash activity changed the expected balance. Review the refreshed drawer and count again.');
+        $this->getJson($recovery)->assertJsonPath('attempt', null);
+        $this->postJson("/api/pos/cash-drawer/$shift/close", array_replace($payload, ['revision' => 1]))->assertConflict();
+        $this->getJson('/api/pos/cash-drawer')->assertJsonPath('active.expected_minor', '105000');
+    }
+
+    public function test_refund_recovery_keeps_the_original_receipt_and_rejects_stale_drawer(): void
+    {
+        $this->seed();
+        $this->actingAs($this->cashier());
+        PosProduct::where('sku', 'MIN-01')->firstOrFail()->forceFill(['stock_milli' => 9000])->save();
+        $open = fn () => $this->postJson('/api/pos/cash-drawer/open', [
+            'request_id' => (string) Str::uuid(), 'opening_minor' => 100000,
+        ])->assertCreated()->json('id');
+        $firstShift = $open();
+        $id = $this->postJson('/api/pos/checkout', $this->cashSale(10000, 2, 0, $firstShift))->assertCreated()->json('id');
+        [$stale] = $this->draftRefund($id, 1000, false, $firstShift);
+        $path = '/api/pos/cash-recovery';
+        $this->postJson($path, ['id' => $stale['request_id'], 'kind' => 'refund', 'target_id' => $id])->assertOk();
+        $this->postJson("/api/pos/cash-drawer/$firstShift/close", [
+            'request_id' => (string) Str::uuid(), 'counted_minor' => 120000, 'revision' => 1,
+        ])->assertOk();
+        $shift = $open();
+        $this->postJson("/api/pos/orders/$id/refunds", $stale)->assertConflict();
+        $this->getJson($path.'/'.$stale['request_id'])->assertJsonPath('attempt.state', 'closed');
+        $this->assertDatabaseCount('pos_refunds', 0);
+        [$fresh] = $this->draftRefund($id, 1000, true, $shift);
+        $key = $fresh['request_id'];
+        $this->postJson($path, ['id' => $key, 'kind' => 'refund', 'target_id' => $id])->assertOk();
+        $refund = $this->postJson("/api/pos/orders/$id/refunds", $fresh)->assertCreated()->json();
+        $this->getJson($path)->assertJsonPath('attempt.state', 'committed')->assertJsonPath('attempt.result.id', $refund['id'])
+            ->assertJsonPath('attempt.result.lines.0.restock', true)
+            ->assertJsonPath('attempt.result.cash_session_id', $shift);
+        $this->postJson($path.'/'.$key, ['action' => 'close'])->assertJsonPath('attempt.result.id', $refund['id']);
+        $this->postJson("/api/pos/orders/$id/refunds", $fresh)->assertOk()->assertExactJson($refund);
+        $this->assertDatabaseCount('pos_refunds', 1);
+        $this->getJson('/api/pos/cash-drawer')->assertJsonPath('active.refunds_minor', '10000');
+    }
+
     public function test_order_references_reset_at_pakistan_midnight_and_remain_stable(): void
     {
         $this->seed();

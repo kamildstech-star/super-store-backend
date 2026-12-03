@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\PosCashDrawer;
+use App\Services\PosCashAttempt;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -46,8 +47,7 @@ class PosCashDrawerController extends Controller
     {
         $data = $request->validate(['request_id' => ['required', 'uuid'], 'opening_minor' => self::MONEY]);
 
-        return DB::transaction(function () use ($request, $data): JsonResponse {
-            $drawer = PosCashDrawer::lock();
+        return PosCashAttempt::run($request->user()->id, $data['request_id'], 'open', null, function ($drawer) use ($request, $data): JsonResponse {
             $actor = $request->user();
             if ($past = DB::table('pos_cash_sessions')->where('open_key', $data['request_id'])->first()) {
                 if ((int) $past->opened_by !== $actor->id || (int) $past->opening_minor !== (int) $data['opening_minor']) {
@@ -66,7 +66,7 @@ class PosCashDrawerController extends Controller
             DB::table('pos_cash_drawers')->where('id', 1)->update(['active_session_id' => $id, 'tracking_enabled' => true]);
 
             return response()->json(PosCashDrawer::summary(DB::table('pos_cash_sessions')->find($id)), 201);
-        }, 3);
+        });
     }
 
     public function move(Request $request, int $session): JsonResponse
@@ -76,8 +76,7 @@ class PosCashDrawerController extends Controller
             'amount_minor' => ['required', 'integer', 'between:1,'.PosCashDrawer::MAX_CASH], 'reason' => ['required', 'string', 'max:160'],
         ]);
 
-        return DB::transaction(function () use ($request, $session, $data): JsonResponse {
-            $drawer = PosCashDrawer::lock();
+        return PosCashAttempt::run($request->user()->id, $data['request_id'], 'move', $session, function ($drawer) use ($request, $session, $data): JsonResponse {
             $actor = $request->user();
             if ($past = DB::table('pos_cash_movements')->where('request_id', $data['request_id'])->first()) {
                 if ((int) $past->session_id !== $session || (int) $past->user_id !== $actor->id || $past->kind !== $data['kind']
@@ -97,7 +96,7 @@ class PosCashDrawerController extends Controller
             PosCashDrawer::add($session, $data['kind'] === 'in' ? 'cash_in_minor' : 'cash_out_minor', (int) $data['amount_minor']);
 
             return response()->json($this->movement(DB::table('pos_cash_movements')->find($id)), 201);
-        }, 3);
+        });
     }
 
     public function close(Request $request, int $session): JsonResponse
@@ -106,8 +105,7 @@ class PosCashDrawerController extends Controller
             'request_id' => ['required', 'uuid'], 'counted_minor' => self::MONEY, 'revision' => ['required', 'integer', 'min:0'],
         ]);
 
-        return DB::transaction(function () use ($request, $session, $data): JsonResponse {
-            $drawer = PosCashDrawer::lock();
+        return PosCashAttempt::run($request->user()->id, $data['request_id'], 'close', $session, function ($drawer) use ($request, $session, $data): JsonResponse {
             $actor = $request->user();
             $shift = DB::table('pos_cash_sessions')->find($session);
             abort_unless($shift, 404);
@@ -133,7 +131,7 @@ class PosCashDrawerController extends Controller
             DB::table('pos_cash_drawers')->where('id', 1)->update(['active_session_id' => null]);
 
             return response()->json(PosCashDrawer::summary(DB::table('pos_cash_sessions')->find($session)));
-        }, 3);
+        });
     }
 
     private function movement(object $row): array
