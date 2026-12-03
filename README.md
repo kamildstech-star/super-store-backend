@@ -4,6 +4,8 @@ Laravel 12 and MySQL for the POS catalog and management pages. Accounts are crea
 
 ## Setup or upgrade
 
+For the full two-repository walkthrough, see [Project setup (Windows / XAMPP)](https://github.com/kamildstech-star/super-store-frontend#project-setup-windows--xampp). It covers MySQL, local login, demo data, the first sale and common setup errors. The backend quick start is below.
+
 Requirements: PHP 8.2+ with PDO MySQL and Laravel's standard extensions, Composer, and MySQL 8.x.
 
 1. Run `composer install`. For a new setup, copy `.env.example` to `.env` and fill in the MySQL settings. On Windows: `Copy-Item .env.example .env`. If you want a local MySQL container, set a development password and run `docker compose up -d --wait mysql`.
