@@ -9,6 +9,7 @@ use App\Models\PosPurchaseReceipt;
 use App\Models\PosSupplier;
 use App\Models\PosStockMovement;
 use App\Models\PosUnit;
+use App\Services\PosInventory;
 use App\Services\PosProductCode;
 use App\Services\PosProductImage;
 use App\Services\PosListing;
@@ -73,7 +74,8 @@ class PosManagementController extends Controller
         // Product pickers use lightweight lookup data, independent of any listing page.
         return response()->json([
             'categories' => PosCategory::orderBy('name')->orderBy('id')->get(['id', 'name', 'slug']),
-            'units' => PosUnit::orderBy('name')->orderBy('id')->get(['id', 'name', 'code']),
+            'units' => PosUnit::orderBy('name')->orderBy('id')->get(['id', 'name', 'code', 'quantity_precision']),
+            'product_opening_stock' => true,
             'suppliers' => PosSupplier::orderBy('name')->orderBy('id')->get(['id', 'name', 'email', 'phone']),
         ]);
     }
@@ -83,6 +85,8 @@ class PosManagementController extends Controller
         $type = self::TYPES[$resource];
         $data = $this->validated($request, $resource);
         $generated = $resource === 'products' && !isset($data['internal_code']);
+        $opening = (int) round(($data['opening_quantity'] ?? 0) * 1000);
+        unset($data['opening_quantity']);
         if ($resource === 'products') {
             $data += [
                 'sku' => 'POS-'.Str::ulid(), 'sort_order' => 0, 'art_shape' => 'box',
@@ -90,6 +94,10 @@ class PosManagementController extends Controller
             ];
         } elseif ($resource === 'categories') {
             $data += ['sort_order' => 0, 'icon' => 'grid', 'color' => '#785971'];
+        }
+
+        if ($opening > 0 && !$data['is_active']) {
+            throw ValidationException::withMessages(['opening_quantity' => 'Enable Available in POS before adding opening stock.']);
         }
 
         $uploaded = $resource === 'products' && $request->hasFile('image')
@@ -105,7 +113,20 @@ class PosManagementController extends Controller
                     $data['internal_code'] = $codes->next();
                 }
                 try {
-                    return response()->json($type::create($data), 201);
+                    $record = $opening === 0 ? $type::create($data) : DB::transaction(function () use ($request, $data, $opening) {
+                        $unit = PosUnit::query()->lockForUpdate()->findOrFail($data['unit_id']);
+                        if ($opening % (10 ** (3 - $unit->quantity_precision)) !== 0) {
+                            $message = $unit->quantity_precision === 0 ? 'Enter a whole number for opening stock.'
+                                : "Opening stock allows at most {$unit->quantity_precision} decimal places for this unit.";
+                            throw ValidationException::withMessages(['opening_quantity' => $message]);
+                        }
+                        $product = PosProduct::create($data)->refresh()->setRelation('unit', $unit);
+                        PosInventory::move($product, $request->user(), 'opening', $opening, 'Opening stock entered when creating the product.');
+
+                        return $product->unsetRelation('unit');
+                    }, 3);
+
+                    return response()->json($record->refresh(), 201);
                 } catch (UniqueConstraintViolationException $error) {
                     if (!$generated || PosProduct::where('barcode', $data['barcode'] ?? null)
                         ->whereNotNull('barcode')->exists()) {
@@ -226,6 +247,7 @@ class PosManagementController extends Controller
                 'unit_id' => ['required', 'integer', 'exists:pos_units,id'],
                 'supplier_id' => ['nullable', 'integer', 'exists:pos_suppliers,id'],
                 'is_active' => ['sometimes', 'boolean'],
+                'opening_quantity' => $record ? ['prohibited'] : ['nullable', 'numeric', 'decimal:0,3', 'between:0,1000000'],
             ],
             'categories' => $record ? [] : ['slug' => ['required', 'string', 'max:48', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', 'not_in:all', $unique('slug')]],
             'units' => ($record ? [] : ['code' => ['required', 'string', 'max:16', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $unique('code')]])
@@ -238,6 +260,9 @@ class PosManagementController extends Controller
         }]] + $fields);
 
         if ($resource === 'products') {
+            if ($record) {
+                unset($data['opening_quantity']);
+            }
             // Older clients only send price_minor (the POS sale price).
             $data['retail_price_minor'] ??= $record?->retail_price_minor ?? $data['price_minor'];
         }

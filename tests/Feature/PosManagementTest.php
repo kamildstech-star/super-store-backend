@@ -86,6 +86,60 @@ class PosManagementTest extends TestCase
         $this->assertTrue(Hash::check('changed-demo-password', $user->refresh()->password));
     }
 
+    public function test_product_creation_can_set_opening_stock_without_changing_stock_on_edit(): void
+    {
+        $actor = $this->manager();
+        $this->actingAs($actor);
+        $this->seed();
+        $uri = '/api/pos/management/products';
+        $options = $this->getJson('/api/pos/management/options')
+            ->assertOk()->assertJsonPath('product_opening_stock', true)->json();
+        $piece = collect($options['units'])->firstWhere('quantity_precision', 0);
+        $weighted = collect($options['units'])->first(fn ($unit) => $unit['quantity_precision'] >= 2);
+        $body = ['name' => 'Test opening quantity', 'category_id' => $options['categories'][0]['id'],
+            'unit_id' => $piece['id'], 'price_minor' => 1000, 'is_active' => true];
+
+        foreach ([-1, '0.0001', '1000001', '2.5'] as $invalid) {
+            $this->postJson($uri, $body + ['opening_quantity' => $invalid])
+                ->assertUnprocessable()->assertJsonValidationErrors('opening_quantity');
+        }
+        $this->postJson($uri, array_replace($body, ['is_active' => false, 'opening_quantity' => 10]))
+            ->assertUnprocessable()->assertJsonValidationErrors('opening_quantity');
+        $this->assertDatabaseMissing('pos_products', ['name' => $body['name']]);
+        $this->assertDatabaseCount('pos_stock_movements', 0);
+
+        $created = $this->postJson($uri, $body + ['opening_quantity' => 10])->assertCreated()
+            ->assertJsonPath('stock_milli', 10000)->assertJsonPath('stock_value_minor', null)->json();
+        $id = $created['id'];
+        $this->assertDatabaseHas('pos_stock_movements', [
+            'product_id' => $id, 'user_id' => $actor->id, 'type' => 'opening',
+            'delta_milli' => 10000, 'balance_milli' => 10000, 'cost_minor' => null,
+        ]);
+        $this->assertDatabaseCount('pos_stock_movements', 1);
+        $edit = array_replace($body, ['name' => 'Renamed opening product', 'internal_code' => $created['internal_code']]);
+        $this->putJson($uri.'/'.$id, $edit + ['opening_quantity' => 90])
+            ->assertUnprocessable()->assertJsonValidationErrors('opening_quantity');
+        $this->putJson($uri.'/'.$id, $edit)->assertOk()->assertJsonPath('stock_milli', 10000);
+
+        $this->postJson($uri, ['name' => 'Zero stock', 'opening_quantity' => 0] + $body)
+            ->assertCreated()->assertJsonPath('stock_milli', 0);
+        $this->postJson($uri, ['name' => 'Blank stock'] + $body)
+            ->assertCreated()->assertJsonPath('stock_milli', 0);
+        $this->assertDatabaseCount('pos_stock_movements', 1);
+        $this->assertDatabaseCount('pos_purchase_receipts', 0);
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+
+        // Browser image uploads send quantity as a multipart string.
+        Storage::fake('local');
+        $photo = UploadedFile::fake()->createWithContent('sample.png', base64_decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQbcAAAAASUVORK5CYII='
+        ));
+        $this->post($uri, ['name' => 'Weighted with image', 'unit_id' => $weighted['id'],
+            'opening_quantity' => '1.25', 'image' => $photo] + $body, ['Accept' => 'application/json'])
+            ->assertCreated()->assertJsonPath('stock_milli', 1250)->assertJsonStructure(['image_url']);
+        $this->assertDatabaseCount('pos_stock_movements', 2);
+    }
+
     public function test_register_orders_are_saved_listed_and_protected(): void
     {
         $this->seed();
