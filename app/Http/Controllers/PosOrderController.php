@@ -151,6 +151,9 @@ class PosOrderController extends Controller
             }
             // Card and bank transfer remain historical, replay-only payment methods.
             $creditSale = $body['payment_method'] === 'credit';
+            if ($creditSale) {
+                PosStoreProfile::requireKhata(true);
+            }
             if (! $creditSale && $body['payment_method'] !== 'cash') {
                 throw ValidationException::withMessages(['payment_method' => 'Only cash is accepted for new sales.']);
             }

@@ -2,7 +2,7 @@ name: POS backend tests
 
 on:
   push:
-    branches: [main, feature/udhar-khata]
+    branches: [main, feature/udhar-khata, feature/khata-switch]
   pull_request:
     branches: [main]
 
@@ -48,4 +48,4 @@ jobs:
           DB_DATABASE: super_store_ci_test
           DB_USERNAME: pos_test
           DB_PASSWORD: local-ci-fixtures-only
-        run: vendor/bin/phpunit --filter 'test_(udhar_receipts|credit_checkout)'
+        run: vendor/bin/phpunit --filter 'test_(udhar_receipts|credit_checkout|khata_switch)'

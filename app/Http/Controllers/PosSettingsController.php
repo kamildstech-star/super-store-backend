@@ -39,6 +39,7 @@ class PosSettingsController extends Controller
             'phone' => ['nullable', 'present', 'string', 'max:40', 'not_regex:/[\r\n]/'],
             'receipt_footer' => ['nullable', 'present', 'string', 'max:180'],
             'receipt_width_mm' => ['sometimes', 'required', 'integer', 'in:58,80'],
+            'khata_enabled' => ['sometimes', 'required', 'boolean'],
             'revision' => ['required', 'integer', 'min:1'],
             'logo' => ['nullable', 'file', 'image', 'mimetypes:image/png,image/jpeg,image/webp', 'max:1024',
                 Rule::dimensions()->maxWidth(1600)->maxHeight(1600)],
@@ -49,6 +50,7 @@ class PosSettingsController extends Controller
         ]);
         $revision = (int) $data['revision'];
         $width = isset($data['receipt_width_mm']) ? (int) $data['receipt_width_mm'] : null;
+        $khata = array_key_exists('khata_enabled', $data) ? (bool) $data['khata_enabled'] : null;
         $removeLogo = $request->boolean('remove_logo');
         $file = $request->file('logo');
         if ($file && $removeLogo) {
@@ -59,14 +61,15 @@ class PosSettingsController extends Controller
         $digest = $bytes === null ? null : hash('sha256', $bytes);
         $data = Arr::only($data, ['name', 'address', 'phone', 'receipt_footer']);
 
-        return DB::transaction(function () use ($data, $revision, $width, $removeLogo, $bytes, $mime, $digest): JsonResponse {
+        return DB::transaction(function () use ($data, $revision, $width, $khata, $removeLogo, $bytes, $mime, $digest): JsonResponse {
             $row = PosStoreProfile::record(true);
             // An identical retry after a lost response must not increment the revision.
             $savedWidth = (int) $row->receipt_width_mm;
+            $savedKhata = (bool) ($row->khata_enabled ?? true);
             $savedLogo = $row->logo_digest ?? null;
             $nextLogo = $removeLogo ? null : ($digest ?? $savedLogo);
             if (Arr::only(PosStoreProfile::branding($row), array_keys($data)) === $data
-                && ($width === null || $width === $savedWidth) && $savedLogo === $nextLogo) {
+                && ($width === null || $width === $savedWidth) && ($khata === null || $khata === $savedKhata) && $savedLogo === $nextLogo) {
                 return response()->json(PosStoreProfile::settings($row))->header('Cache-Control', 'no-store');
             }
             if ((int) $row->revision !== $revision) {
@@ -82,6 +85,9 @@ class PosSettingsController extends Controller
                 ]);
             }
             $changes = $data + ['revision' => $revision + 1, 'receipt_width_mm' => $width ?? $savedWidth];
+            if ($khata !== null) {
+                $changes['khata_enabled'] = $khata;
+            }
             if ($nextLogo !== $savedLogo) {
                 $changes['logo_digest'] = $nextLogo;
             }

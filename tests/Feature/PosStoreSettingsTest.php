@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\PosCustomer;
 use App\Models\PosOrder;
 use App\Models\PosProduct;
 use App\Models\User;
@@ -77,6 +78,58 @@ class PosStoreSettingsTest extends TestCase
             ->assertJsonPath('receipt_width_mm', 58)->assertJsonPath('revision', 3);
         $this->putJson(self::PATH, $this->settings(3, 'Renamed by older client') + ['receipt_width_mm' => 80])
             ->assertOk()->assertJsonPath('receipt_width_mm', 80)->assertJsonPath('revision', 4);
+    }
+
+    public function test_khata_switch_hides_new_credit_without_losing_ledgers_or_returns(): void
+    {
+        $this->seed();
+        $operator = $this->operator();
+        $this->actingAs($operator);
+        $this->getJson('/api/pos/auth/session')->assertOk()->assertJsonPath('user.id', $operator->id);
+        $customer = PosCustomer::create(['name' => 'Khata switch customer']);
+        PosProduct::where('sku', 'MIN-01')->firstOrFail()->forceFill(['stock_milli' => 3000])->save();
+        $entries = '/api/pos/khata/'.$customer->id.'/entries';
+        $opening = ['kind' => 'opening', 'reference' => 'Legacy book', 'amount_minor' => 15000,
+            'request_id' => (string) Str::uuid()];
+        $entryId = $this->postJson($entries, $opening)->assertCreated()->json('entry.id');
+        $credit = [
+            'customer_id' => $customer->id, 'payment_method' => 'credit', 'cash_received_minor' => 0,
+            'request_id' => (string) Str::uuid(),
+            'lines' => [['sku' => 'MIN-01', 'qty' => 1, 'price_minor' => 50000, 'discount' => 0]],
+        ];
+        $order = $this->postJson('/api/pos/checkout', $credit)->assertCreated()->json('id');
+        $body = $this->settings(1, 'Super Store');
+        $this->getJson(self::PATH)->assertOk()->assertJsonPath('khata_enabled', true);
+        $this->putJson(self::PATH, $body + ['khata_enabled' => 'invalid'])->assertUnprocessable()->assertJsonValidationErrors('khata_enabled');
+        $saved = $this->putJson(self::PATH, $body + ['khata_enabled' => false])->assertOk()
+            ->assertJsonPath('khata_enabled', false)->assertJsonPath('revision', 2)->json();
+        $this->putJson(self::PATH, $body + ['khata_enabled' => false])->assertOk()->assertExactJson($saved);
+        $this->putJson(self::PATH, $body + ['khata_enabled' => true])->assertConflict();
+        $this->putJson(self::PATH, $this->settings(2, 'Renamed by older client'))->assertOk()
+            ->assertJsonPath('khata_enabled', false)->assertJsonPath('revision', 3);
+
+        // A late confirmation is not another balance change. New actions are disabled.
+        $this->getJson('/api/pos/khata')->assertConflict();
+        $this->getJson($entries.'/'.$opening['request_id'])->assertOk()->assertJsonPath('entry.id', $entryId);
+        $this->postJson($entries, $opening)->assertOk()->assertJsonPath('entry.id', $entryId);
+        $this->postJson($entries, array_replace($opening, ['request_id' => (string) Str::uuid()]))->assertConflict();
+        $this->postJson('/api/pos/checkout', $credit)->assertOk()->assertJsonPath('id', $order);
+        $new = array_replace($credit, ['request_id' => (string) Str::uuid()]);
+        $this->postJson('/api/pos/checkout', $new)->assertConflict();
+        $this->postJson('/api/pos/checkout', array_replace($new, ['payment_method' => 'cash', 'cash_received_minor' => 50000]))->assertCreated();
+
+        $path = '/api/pos/orders/'.$order;
+        $this->getJson($path)->assertOk()->assertJsonPath('credit_minor', 50000);
+        $lines = [['line' => 0, 'qty_milli' => 1000, 'restock' => true]];
+        $quote = $this->postJson($path.'/refund-preview', compact('lines'))->assertOk()->json('quote');
+        $this->postJson($path.'/refunds', [
+            'request_id' => (string) Str::uuid(), 'reason' => 'Return while hidden', 'quote' => $quote, 'lines' => $lines,
+        ])->assertCreated()->assertJsonPath('credit_reduction_minor', '50000')->assertJsonPath('cash_refund_minor', '0');
+
+        $this->putJson(self::PATH, $this->settings(3, 'Renamed by older client') + ['khata_enabled' => true])
+            ->assertOk()->assertJsonPath('khata_enabled', true)->assertJsonPath('revision', 4);
+        $this->getJson('/api/pos/khata/'.$customer->id)->assertOk()
+            ->assertJsonPath('balance_minor', '15000')->assertJsonCount(3, 'entries');
     }
 
     public function test_logo_upload_is_authenticated_validated_and_replay_safe(): void

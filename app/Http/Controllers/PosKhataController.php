@@ -6,6 +6,7 @@ use App\Models\PosCustomer;
 use App\Services\PosCashDrawer;
 use App\Services\PosKhata;
 use App\Services\PosListing;
+use App\Services\PosStoreProfile;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -17,6 +18,7 @@ class PosKhataController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
+        PosStoreProfile::requireKhata();
         $filters = PosListing::filters($request);
         $customers = PosCustomer::withTrashed()->select(['id', 'name', 'phone', 'deleted_at'])
             ->selectSub(DB::table('pos_khata_entries')->whereColumn('customer_id', 'pos_customers.id')
@@ -38,6 +40,7 @@ class PosKhataController extends Controller
 
     public function show(Request $request, int $customer): JsonResponse
     {
+        PosStoreProfile::requireKhata();
         $pages = $request->validate([
             'bill_page' => ['sometimes', 'integer', 'between:1,1000000'],
             'entry_page' => ['sometimes', 'integer', 'between:1,1000000'],
@@ -84,6 +87,7 @@ class PosKhataController extends Controller
                 return $this->response($this->detail($record) + ['entry' => $this->entry($prior)]);
             }
 
+            PosStoreProfile::requireKhata(true);
             $cashSession = null;
             $original = null;
             $delta = $amount;

@@ -13,6 +13,12 @@ final class PosStoreProfile
         return ($lock ? $query->lockForUpdate() : $query)->first();
     }
 
+    public static function requireKhata(bool $lock = false): void
+    {
+        abort_unless((bool) (self::record($lock)->khata_enabled ?? true), 409,
+            'Udhar Khata is off. Enable it in Store Settings to record new credit or manage the ledger.');
+    }
+
     public static function branding(?object $record = null): array
     {
         $record ??= self::record();
@@ -33,6 +39,7 @@ final class PosStoreProfile
         return self::branding($record) + [
             'revision' => (int) $record->revision,
             'receipt_width_mm' => (int) $record->receipt_width_mm,
+            'khata_enabled' => (bool) ($record->khata_enabled ?? true),
             'currency' => 'PKR',
             'timezone' => PosOrderNumber::TIMEZONE,
         ];

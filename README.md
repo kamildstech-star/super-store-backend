@@ -179,3 +179,10 @@ correction.
 Sales and Returns CSVs keep their original columns and append actual cash and
 credit portions. Reports uses the selected PKT dates for new credit and
 collections but shows **current** outstanding debt. Collections are not sales.
+
+**Hide or enable Khata:** Use **Store Settings → POS modules → Udhar Khata**
+and save. It is on by default to preserve existing installations. Turning it
+off hides the module and stops new credit sales and ledger writes. It neither
+clears balances nor changes receipts, report history, cash totals or the
+ability to return existing credit sales. Turn it on again to resume managing
+balances. Run the matching backend migration before changing the switch.
