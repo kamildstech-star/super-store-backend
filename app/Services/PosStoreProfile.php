@@ -39,6 +39,7 @@ final class PosStoreProfile
         return self::branding($record) + [
             'revision' => (int) $record->revision,
             'receipt_width_mm' => (int) $record->receipt_width_mm,
+            'receipt_language' => $record->receipt_language,
             'khata_enabled' => (bool) ($record->khata_enabled ?? true),
             'currency' => 'PKR',
             'timezone' => PosOrderNumber::TIMEZONE,

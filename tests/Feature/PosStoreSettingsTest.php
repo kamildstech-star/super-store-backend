@@ -80,6 +80,24 @@ class PosStoreSettingsTest extends TestCase
             ->assertOk()->assertJsonPath('receipt_width_mm', 80)->assertJsonPath('revision', 4);
     }
 
+    public function test_receipt_language_defaults_to_english_and_saves_without_changing_other_settings(): void
+    {
+        $this->actingAs($this->operator())->getJson(self::PATH)
+            ->assertOk()->assertJsonPath('receipt_language', 'en');
+        $body = $this->settings(1, 'My shop');
+        $this->putJson(self::PATH, $body + ['receipt_language' => 'ar'])->assertUnprocessable()
+            ->assertJsonValidationErrors('receipt_language');
+        $urdu = $body + ['receipt_language' => 'ur'];
+        $saved = $this->putJson(self::PATH, $urdu)->assertOk()->assertJsonPath('receipt_language', 'ur')
+            ->assertJsonPath('receipt_width_mm', 80)->assertJsonPath('revision', 2)->json();
+        $this->putJson(self::PATH, $urdu)->assertOk()->assertExactJson($saved);
+        $this->putJson(self::PATH, $body + ['receipt_language' => 'en'])->assertConflict();
+        $this->putJson(self::PATH, $this->settings(2, 'Older client'))->assertOk()
+            ->assertJsonPath('receipt_language', 'ur')->assertJsonPath('revision', 3);
+        $this->putJson(self::PATH, $this->settings(3, 'Older client') + ['receipt_language' => 'en'])->assertOk()
+            ->assertJsonPath('receipt_language', 'en')->assertJsonPath('revision', 4);
+    }
+
     public function test_khata_switch_hides_new_credit_without_losing_ledgers_or_returns(): void
     {
         $this->seed();
