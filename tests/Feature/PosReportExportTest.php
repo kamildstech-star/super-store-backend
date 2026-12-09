@@ -210,6 +210,7 @@ class PosReportExportTest extends TestCase
 
     public function test_credit_checkout_and_return_require_only_the_cash_that_actually_moves(): void
     {
+        config(['pos.require_open_cash_shift' => true]);
         $this->seed();
         $operator = User::create(['name' => 'Operator', 'email' => 'credit-quote@example.test', 'password' => 'sample-password']);
         $customer = PosCustomer::create(['name' => 'Quote customer']);

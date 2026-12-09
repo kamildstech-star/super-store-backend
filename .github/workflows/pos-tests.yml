@@ -10,14 +10,41 @@ permissions:
   contents: read
 
 jobs:
-  sqlite:
+  pos-tests:
     runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+          MYSQL_DATABASE: super_store_ci_test
+          MYSQL_USER: pos_test
+          MYSQL_PASSWORD: local-ci-fixtures-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=5s --health-timeout=3s --health-retries=30
     steps:
       - uses: actions/checkout@v4
       - name: PHP and extensions
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y php8.3-cli php8.3-sqlite3 php8.3-mbstring php8.3-xml php8.3-curl
+          sudo apt-get install -y php8.3-cli php8.3-sqlite3 php8.3-mysql php8.3-mbstring php8.3-xml php8.3-curl
           sudo update-alternatives --set php /usr/bin/php8.3
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit
+      - name: Create a disposable application key
+        run: |
+          cp .env.example .env
+          php artisan key:generate --force
+      - name: Full SQLite suite
+        run: vendor/bin/phpunit
+      - name: Udhar tests on MySQL
+        env:
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: ${{ job.services.mysql.ports[3306] }}
+          DB_DATABASE: super_store_ci_test
+          DB_USERNAME: pos_test
+          DB_PASSWORD: local-ci-fixtures-only
+        run: vendor/bin/phpunit --filter 'test_(udhar_receipts|credit_checkout)'
