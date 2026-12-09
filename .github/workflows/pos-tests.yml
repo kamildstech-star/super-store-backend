@@ -12,6 +12,8 @@ permissions:
 jobs:
   pos-tests:
     runs-on: ubuntu-24.04
+    env:
+      XDEBUG_MODE: 'off'
     services:
       mysql:
         image: mysql:8.4
@@ -35,8 +37,7 @@ jobs:
       - run: composer install --no-interaction --prefer-dist --no-progress
       - name: Create a disposable application key
         run: |
-          cp .env.example .env
-          php artisan key:generate --force
+          printf 'APP_KEY=base64:%s\n' "$(php -r 'echo base64_encode(random_bytes(32));')" >> "$GITHUB_ENV"
       - name: Full SQLite suite
         run: vendor/bin/phpunit
       - name: Udhar tests on MySQL
