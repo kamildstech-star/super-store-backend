@@ -208,6 +208,54 @@ class PosReportExportTest extends TestCase
             ->assertJsonPath('active.expected_minor', '200000');
     }
 
+    public function test_credit_checkout_and_return_require_only_the_cash_that_actually_moves(): void
+    {
+        $this->seed();
+        $operator = User::create(['name' => 'Operator', 'email' => 'credit-quote@example.test', 'password' => 'sample-password']);
+        $customer = PosCustomer::create(['name' => 'Quote customer']);
+        PosProduct::where('sku', 'MIN-01')->update(['stock_milli' => 1000]);
+        $this->actingAs($operator);
+        $sale = [
+            'request_id' => (string) Str::uuid(), 'payment_method' => 'credit', 'cash_received_minor' => 0,
+            'credit_due_date' => '2027-01-15',
+            'lines' => [['sku' => 'MIN-01', 'qty' => 1, 'price_minor' => 50000, 'discount' => 0]],
+        ];
+        $this->postJson('/api/pos/checkout', $sale)->assertUnprocessable()->assertJsonValidationErrors('customer_id');
+        $sale['customer_id'] = $customer->id;
+        $receipt = $this->postJson('/api/pos/checkout', $sale)->assertCreated()
+            ->assertJsonPath('credit_minor', 50000)->assertJsonPath('cash_paid_minor', 0)
+            ->assertJsonPath('credit_due_date', '2027-01-15')->json();
+        $this->postJson('/api/pos/checkout', $sale)->assertOk()->assertJsonPath('id', $receipt['id']);
+        $this->assertDatabaseCount('pos_khata_bills', 1);
+        $path = '/api/pos/orders/'.$receipt['id'];
+        $lines = [['line' => 0, 'qty_milli' => 1000, 'restock' => true]];
+        $first = $this->postJson($path.'/refund-preview', compact('lines'))->assertOk()
+            ->assertJsonPath('cash_refund_minor', '0')->assertJsonPath('credit_reduction_minor', '50000')->json('quote');
+
+        $shift = $this->postJson('/api/pos/cash-drawer/open', [
+            'request_id' => (string) Str::uuid(), 'opening_minor' => 0,
+        ])->assertCreated()->json('id');
+        $customerPath = '/api/pos/khata/'.$customer->id;
+        $payment = ['request_id' => (string) Str::uuid(), 'kind' => 'collection', 'amount_minor' => 10000, 'cash_session_id' => $shift];
+        $entry = $this->postJson($customerPath.'/entries', $payment)->assertCreated()->json('entry.id');
+        $this->getJson($customerPath.'/entries/'.$payment['request_id'])->assertOk()->assertJsonPath('entry.id', $entry);
+        $return = ['request_id' => (string) Str::uuid(), 'reason' => 'Return before due date',
+            'lines' => $lines, 'quote' => $first, 'cash_session_id' => $shift];
+        $this->postJson($path.'/refunds', $return)->assertConflict();
+        $this->assertDatabaseCount('pos_refunds', 0);
+        $second = $this->postJson($path.'/refund-preview', compact('lines'))->assertOk()
+            ->assertJsonPath('cash_refund_minor', '10000')->assertJsonPath('credit_reduction_minor', '40000')->json('quote');
+        $return['quote'] = $second;
+        $this->postJson($path.'/refunds', $return)->assertCreated()
+            ->assertJsonPath('cash_refund_minor', '10000')->assertJsonPath('credit_reduction_minor', '40000');
+        $this->getJson($customerPath)->assertOk()->assertJsonPath('balance_minor', '0');
+        $this->getJson('/api/pos/cash-drawer')->assertOk()->assertJsonPath('active.expected_minor', '0');
+        $this->postJson($customerPath.'/entries', [
+            'request_id' => (string) Str::uuid(), 'kind' => 'reversal', 'entry_id' => $entry,
+            'reason' => 'Would overstate returned bill', 'cash_session_id' => $shift,
+        ])->assertUnprocessable()->assertJsonValidationErrors('entry_id');
+    }
+
     public function test_csv_is_authenticated_validated_and_not_paginated_or_filtered_by_operator(): void
     {
         $this->csv('sales')->assertUnauthorized();

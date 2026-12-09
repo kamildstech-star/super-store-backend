@@ -169,7 +169,7 @@ retry the original entry; do not create another payment.
 
 A return reduces the linked bill's unpaid amount before counting any cash
 refund. Review the split before posting. Opening balance reversals require a
-reason and no unpaid allocations to undo; reverse applied collections first.
+reason and no payments still applied; reverse applied collections first.
 A collection reversal restores the original bill allocations, records the
 corresponding cash out in the current shift, and is blocked if it would
 overstate a bill after a return. Do not reverse a collection unless the cash
