@@ -23,6 +23,8 @@ class PosRefund extends Model
 
         return array_replace($this->toArray(), [
             'total_minor' => (string) $this->total_minor,
+            'cash_refund_minor' => (string) ($this->cash_refund_minor ?? $this->total_minor),
+            'credit_reduction_minor' => (string) ($this->credit_reduction_minor ?? 0),
             'order_reference' => $order->reference,
             'order_business_date' => $order->business_date,
         ]);

@@ -15,7 +15,7 @@ final class PosReportRange
         $dates = $request->validate([
             'period' => ['sometimes', 'in:today,yesterday,custom'],
             'from' => ['required_if:period,custom', 'prohibited_unless:period,custom', 'date_format:Y-m-d'],
-            'to' => ['required_if:period,custom', 'prohibited_unless:period,custom', 'date_format:Y-m-d', 'after_or_equal:from'],
+            'to' => ['required_if:period,custom', 'prohibited_unless:period,custom', 'date_format:Y-m-d'],
         ]);
         $zone = PosOrderNumber::TIMEZONE;
         $today = CarbonImmutable::today($zone);
@@ -26,6 +26,9 @@ final class PosReportRange
             default => $today,
         };
         $end = $period === 'custom' ? CarbonImmutable::createFromFormat('!Y-m-d', $dates['to'], $zone) : $start;
+        if ($end->lessThan($start)) {
+            throw ValidationException::withMessages(['to' => 'The end date must be on or after the start date.']);
+        }
         if ($end->greaterThan($start->addDays(365))) {
             throw ValidationException::withMessages(['to' => 'Choose a range of 366 days or less.']);
         }

@@ -151,3 +151,31 @@ Cash-out, tracked cash refunds, and drawer-funded supplier payments must fit the
 expected cash in the active shift. When necessary, record real cash-in before a
 payout. This does not rewrite old drawer totals or change outside-drawer
 payments. An already-recorded payout can still be replayed safely.
+
+## Udhar Khata
+
+Use **Cash**, **Udhar**, or **Cash + Udhar** at checkout. A real, active
+customer is required for either Udhar option. A full-credit sale has no drawer
+effect; a mixed sale records only the cash portion in the active shift. The
+full finalized sale still deducts inventory and appears in sales. Keep both
+repos on their matching versions and run `php artisan migrate` before starting
+the frontend.
+
+Use **Udhar Khata** to search for an existing customer, view bills and due
+dates, enter a verified opening balance, or collect cash against oldest
+unpaid bills first. Collect only against outstanding debt, and do not record
+a second drawer movement manually. On an uncertain connection, check or
+retry the original entry; do not create another payment.
+
+A return reduces the linked bill's unpaid amount before counting any cash
+refund. Review the split before posting. Opening balance reversals require a
+reason and no payments still applied; reverse applied collections first.
+A collection reversal restores the original bill allocations, records the
+corresponding cash out in the current shift, and is blocked if it would
+overstate a bill after a return. Do not reverse a collection unless the cash
+has been returned or the original recording requires a matching drawer
+correction.
+
+Sales and Returns CSVs keep their original columns and append actual cash and
+credit portions. Reports uses the selected PKT dates for new credit and
+collections but shows **current** outstanding debt. Collections are not sales.

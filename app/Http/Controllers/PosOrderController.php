@@ -10,6 +10,7 @@ use App\Services\PosListing;
 use App\Services\PosCashDrawer;
 use App\Services\PosCheckoutRecovery;
 use App\Services\PosInventory;
+use App\Services\PosKhata;
 use App\Services\PosGrossMargin;
 use App\Services\PosSaleAmounts;
 use App\Services\PosOrderNumber;
@@ -110,10 +111,11 @@ class PosOrderController extends Controller
     public function checkout(Request $request, ?int $order = null): JsonResponse
     {
         $body = $request->validate([
-            'payment_method' => ['required', 'in:cash,card,bank_transfer'],
+            'payment_method' => ['required', 'in:cash,credit,card,bank_transfer'],
             'recoverable' => ['sometimes', 'boolean'],
             'cash_session_id' => ['nullable', 'integer', 'min:1'],
-            'cash_received_minor' => ['required_if:payment_method,cash', 'prohibited_unless:payment_method,cash', 'integer', 'between:0,9000000000000000'],
+            'cash_received_minor' => ['required_if:payment_method,cash,credit', 'prohibited_unless:payment_method,cash,credit', 'integer', 'between:0,9000000000000000'],
+            'credit_due_date' => ['nullable', 'prohibited_unless:payment_method,credit', 'date_format:Y-m-d', 'after_or_equal:1900-01-01', 'before_or_equal:9999-12-31'],
         ] + ($order === null ? ['request_id' => ['required', 'uuid']] : ['revision' => ['required', 'string', 'size:64'], 'checkout_id' => ['required', 'uuid']]) + $this->orderRules());
 
         return DB::transaction(function () use ($request, $order, $body): JsonResponse {
@@ -147,8 +149,9 @@ class PosOrderController extends Controller
             if (! $attempt && PosCheckoutRecovery::active($user->id)->lockForUpdate()->first()) {
                 abort(409, 'Resolve the previous checkout before starting another sale.');
             }
-            // Accept only exact replays of old non-cash receipts, never a new non-cash sale.
-            if ($body['payment_method'] !== 'cash') {
+            // Card and bank transfer remain historical, replay-only payment methods.
+            $creditSale = $body['payment_method'] === 'credit';
+            if (! $creditSale && $body['payment_method'] !== 'cash') {
                 throw ValidationException::withMessages(['payment_method' => 'Only cash is accepted for new sales.']);
             }
             if ($order !== null && ! hash_equals($this->revision($saved), $body['revision'])) {
@@ -158,17 +161,30 @@ class PosOrderController extends Controller
                 return $this->submissionConflict($saved);
             }
 
-            $cashSession = PosCashDrawer::requireSession($drawer, isset($body['cash_session_id']) ? (int) $body['cash_session_id'] : null);
+            $received = (int) $body['cash_received_minor'];
+            $cashSession = $creditSale && $received === 0 ? null
+                : PosCashDrawer::requireSession($drawer, isset($body['cash_session_id']) ? (int) $body['cash_session_id'] : null);
             if ($saved === null) {
                 $saved = new PosOrder($identity + ['cashier' => $user->name] + $this->orderAttributes($body));
                 PosOrderNumber::assign($saved);
                 $saved->save();
             }
             $attributes = $order === null ? ['lines' => $saved->lines, 'total_minor' => $saved->total_minor] : $this->orderAttributes($body, $saved);
-            $received = (int) $body['cash_received_minor'];
-            if ($received < $attributes['total_minor']) {
+            $total = (int) $attributes['total_minor'];
+            if ($creditSale) {
+                $customerId = $order === null ? $saved->customer_id : $attributes['customer_id'];
+                if (! $customerId || ! PosCustomer::query()->whereKey($customerId)->lockForUpdate()->first()) {
+                    throw ValidationException::withMessages(['customer_id' => 'Choose an active customer to record Udhar.']);
+                }
+                if ($received >= $total) {
+                    throw ValidationException::withMessages(['cash_received_minor' => 'Cash paid must be less than the sale total for Udhar.']);
+                }
+            } elseif ($received < $total) {
                 throw ValidationException::withMessages(['cash_received_minor' => 'Cash received must cover the sale total.']);
             }
+            $cashPaid = $creditSale ? $received : $total;
+            $credit = $total - $cashPaid;
+            $due = $body['credit_due_date'] ?? null;
             $products = PosProduct::with('unit')->whereIn('sku', array_column($attributes['lines'], 'sku'))
                 ->where('is_active', true)->orderBy('id')->lockForUpdate()->get()->keyBy('sku');
             foreach ($attributes['lines'] as $index => $line) {
@@ -184,11 +200,17 @@ class PosOrderController extends Controller
             $saved->fill($attributes)->forceFill([
                 'finalized_at' => now(), 'checkout_id' => $checkoutId, 'payment_method' => $body['payment_method'], 'finalized_by' => $user->id,
                 'receipt_store' => PosStoreProfile::branding(),
+                'cash_paid_minor' => $cashPaid, 'credit_minor' => $credit, 'credit_due_date' => $due,
                 'gross_minor' => PosSaleAmounts::grossMinor($attributes['lines']),
                 'cash_session_id' => $cashSession, 'finalized_cashier' => $user->name, 'cash_received_minor' => $received, 'checkout_fingerprint' => $fingerprint,
             ] + PosGrossMargin::snapshot($attributes['lines'], 'total_minor', 'cost_minor'))->save();
 
-            PosCashDrawer::add($cashSession, 'sales_minor', $saved->total_minor);
+            if ($creditSale) {
+                PosKhata::sale($saved, $user, $credit, $due);
+            }
+            if ($cashPaid > 0) {
+                PosCashDrawer::add($cashSession, 'sales_minor', $cashPaid);
+            }
             if ($attempt) {
                 PosCheckoutRecovery::transition($attempt->id, 'committed', ['sale_id' => $saved->id]);
             }
@@ -220,6 +242,10 @@ class PosOrderController extends Controller
             $submission['customer_id'] = (int) $body['customer_id'];
         }
 
+        if (isset($body['credit_due_date'])) {
+            $submission['credit_due_date'] = $body['credit_due_date'];
+        }
+
         return hash('sha256', json_encode($submission, JSON_THROW_ON_ERROR));
     }
 
@@ -230,7 +256,7 @@ class PosOrderController extends Controller
             'finalized_at' => null,
             'payment_method' => null,
             'cash_received_minor' => null,
-            'change_minor' => $order->cash_received_minor === null ? null : $order->cash_received_minor - $order->total_minor,
+            'change_minor' => $order->cash_received_minor === null ? null : $order->cash_received_minor - ($order->cash_paid_minor ?? $order->total_minor),
         ];
     }
 
