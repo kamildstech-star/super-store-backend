@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\PosCustomer;
 use App\Models\PosOrder;
 use App\Models\PosProduct;
 use App\Models\PosSupplier;
@@ -113,12 +114,14 @@ class PosReportExportTest extends TestCase
             'Line count' => '1', 'Payment method' => 'cash', 'Shift ID' => (string) $shift,
             'Gross sales (PKR)' => '1000.00', 'Discounts (PKR)' => '500.00', 'Sales after discounts (PKR)' => '500.00',
             'Cash tendered (PKR)' => '600.00', 'Cash change (PKR)' => '100.00',
+            'Cash kept at checkout (PKR)' => '500.00', 'Udhar added (PKR)' => '0.00',
         ]], $this->rows($this->csv('sales', 'period=yesterday')->assertDownload('pos-sales-2026-11-27-to-2026-11-27.csv')));
         $this->assertSame([[
             'Refund ID' => (string) $refund, 'Refund reference' => 'RF-'.str_pad((string) $refund, 3, '0', STR_PAD_LEFT), 'Original order ID' => (string) $sale,
             'Original order reference' => '#0001', 'Original order business date (PKT)' => '2026-11-27',
             'Posted at (PKT)' => '2026-11-28 00:00:00', 'Operator' => "' ＠Operator",
             'Shift ID' => (string) $shift, 'Cash refund (PKR)' => '250.00',
+            'Udhar reduced (PKR)' => '0.00', 'Refund total (PKR)' => '250.00',
         ]], $this->rows($this->csv('refunds', $day2)));
         $this->assertSame([[
             'Shift ID' => (string) $shift, 'Opened at (PKT)' => '2026-11-27 23:58:00', 'Closed at (PKT)' => '2026-11-28 00:00:00',
@@ -129,6 +132,80 @@ class PosReportExportTest extends TestCase
         $this->getJson('/api/pos/reports/sales?period=custom&from=2026-11-27&to=2026-11-28')
             ->assertJsonPath('summary.sales_after_discount_minor', '50000')
             ->assertJsonPath('summary.refunds_minor', '25000')->assertJsonPath('summary.net_sales_minor', '25000');
+    }
+
+    public function test_udhar_receipts_collections_and_refunds_do_not_double_count_sales_or_cash(): void
+    {
+        $this->seed();
+        $operator = User::create(['name' => 'Operator', 'email' => 'khata-report@example.test', 'password' => 'sample-password']);
+        $customer = PosCustomer::create(['name' => 'Statement customer']);
+        $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
+        $product->forceFill(['stock_milli' => 4000])->save();
+        $this->actingAs($operator);
+        $drawer = '/api/pos/cash-drawer';
+        $entries = "/api/pos/khata/$customer->id/entries";
+        $report = '/api/pos/reports/sales?';
+        $day1 = 'period=custom&from=2026-11-27&to=2026-11-27';
+        $day2 = 'period=custom&from=2026-11-28&to=2026-11-28';
+        $this->travelTo(now()->parse('2026-11-27 18:50:00', 'UTC'));
+        $shift = $this->postJson($drawer.'/open', [
+            'request_id' => (string) Str::uuid(), 'opening_minor' => 200000,
+        ])->assertCreated()->json('id');
+        $order = $this->postJson('/api/pos/checkout', [
+            'request_id' => (string) Str::uuid(), 'payment_method' => 'credit', 'cash_session_id' => $shift,
+            'cash_received_minor' => 100000, 'customer_id' => $customer->id,
+            'lines' => [['sku' => 'MIN-01', 'qty' => 4, 'price_minor' => 100000, 'discount' => 0]],
+        ])->assertCreated()->json('id');
+        $this->assertSame(0, (int) $product->refresh()->stock_milli);
+
+        // The opening balance is an historical amount, not a new sale or cash.
+        $this->travelTo(now()->parse('2026-11-27 18:55:00', 'UTC'));
+        $this->postJson($entries, [
+            'request_id' => (string) Str::uuid(), 'kind' => 'opening', 'amount_minor' => 50000, 'reference' => 'Printed prior statement',
+        ])->assertSuccessful()->assertJsonPath('balance_minor', '350000');
+        $this->travelTo(now()->parse('2026-11-27 18:59:00', 'UTC'));
+        $collection = [
+            'request_id' => (string) Str::uuid(), 'kind' => 'collection', 'amount_minor' => 60000, 'cash_session_id' => $shift,
+        ];
+        $receipt = $this->postJson($entries, $collection)->assertSuccessful()->assertJsonPath('balance_minor', '290000')->json('entry.id');
+        $this->postJson($entries, $collection)->assertSuccessful()->assertJsonPath('entry.id', $receipt);
+        $this->getJson($drawer)->assertOk()->assertJsonPath('active.sales_minor', '100000')->assertJsonPath('active.cash_in_minor', '60000')
+            ->assertJsonPath('active.expected_minor', '360000');
+
+        $this->travelTo(now()->parse('2026-11-27 19:00:00', 'UTC'));
+        $this->postJson($entries, [
+            'request_id' => (string) Str::uuid(), 'kind' => 'reversal', 'entry_id' => $receipt,
+            'reason' => 'Wrong customer', 'cash_session_id' => $shift,
+        ])->assertSuccessful()->assertJsonPath('balance_minor', '350000');
+        $path = "/api/pos/orders/$order";
+        $lines = [['line' => 0, 'qty_milli' => 4000, 'restock' => true]];
+        $quote = $this->postJson($path.'/refund-preview', compact('lines'))->assertOk()->json('quote');
+        $this->postJson($path.'/refunds', [
+            'request_id' => (string) Str::uuid(), 'reason' => 'Full return', 'cash_session_id' => $shift, 'quote' => $quote, 'lines' => $lines,
+        ])->assertCreated();
+        $this->assertSame(4000, (int) $product->refresh()->stock_milli);
+
+        $this->getJson($report.$day1)->assertOk()
+            ->assertJsonPath('summary.order_count', 1)->assertJsonPath('summary.net_sales_minor', '400000')
+            ->assertJsonPath('khata.cash_at_checkout_minor', '100000')->assertJsonPath('khata.new_credit_minor', '300000')
+            ->assertJsonPath('khata.collections_minor', '60000')->assertJsonPath('khata.outstanding_minor', '50000')
+            ->assertJsonPath('data.0.cash_paid_minor', '100000')->assertJsonPath('data.0.credit_minor', '300000');
+        $this->getJson($report.$day2.'&kind=refunds')->assertOk()
+            ->assertJsonPath('summary.order_count', 0)->assertJsonPath('summary.net_sales_minor', '-400000')
+            ->assertJsonPath('khata.cash_refunds_minor', '100000')->assertJsonPath('khata.credit_reductions_minor', '300000')
+            ->assertJsonPath('khata.collections_minor', '-60000')->assertJsonPath('khata.outstanding_minor', '50000')
+            ->assertJsonPath('data.0.cash_refund_minor', '100000')->assertJsonPath('data.0.credit_reduction_minor', '300000');
+        $sale = $this->rows($this->csv('sales', $day1))[0];
+        $this->assertSame('1000.00', $sale['Cash kept at checkout (PKR)']);
+        $this->assertSame('3000.00', $sale['Udhar added (PKR)']);
+        $this->assertSame('0.00', $sale['Cash change (PKR)']);
+        $refund = $this->rows($this->csv('refunds', $day2))[0];
+        $this->assertSame('1000.00', $refund['Cash refund (PKR)']);
+        $this->assertSame('3000.00', $refund['Udhar reduced (PKR)']);
+        $this->assertSame('4000.00', $refund['Refund total (PKR)']);
+        $this->getJson($drawer)->assertOk()
+            ->assertJsonPath('active.cash_out_minor', '60000')->assertJsonPath('active.refunds_minor', '100000')
+            ->assertJsonPath('active.expected_minor', '200000');
     }
 
     public function test_csv_is_authenticated_validated_and_not_paginated_or_filtered_by_operator(): void

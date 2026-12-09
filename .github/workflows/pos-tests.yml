@@ -1,0 +1,23 @@
+name: POS backend tests
+
+on:
+  push:
+    branches: [main, feature/udhar-khata]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  sqlite:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP and extensions
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y php8.3-cli php8.3-sqlite3 php8.3-mbstring php8.3-xml php8.3-curl
+          sudo update-alternatives --set php /usr/bin/php8.3
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: vendor/bin/phpunit

@@ -9,6 +9,7 @@ use App\Models\PosStockMovement;
 use App\Services\PosCashDrawer;
 use App\Services\PosCashAttempt;
 use App\Services\PosInventory;
+use App\Services\PosKhata;
 use App\Services\PosGrossMargin;
 use App\Services\PosStoreProfile;
 use Illuminate\Http\JsonResponse;
@@ -44,7 +45,7 @@ class PosRefundController extends Controller
         $body = $this->input($request);
         $lines = $this->plan($body, $this->available($order));
 
-        return response()->json($this->quote($lines))->header('Cache-Control', 'no-store');
+        return response()->json($this->quote($order, $lines))->header('Cache-Control', 'no-store');
     }
 
     public function store(Request $request, int $order): JsonResponse
@@ -64,14 +65,16 @@ class PosRefundController extends Controller
                 return response()->json($past->receipt($sale));
             }
             $this->requireCashSale($sale);
-            PosCashDrawer::requireSession($drawer, $session);
             $available = $this->available($sale, true);
             $lines = $this->plan($body, $available);
-            $quote = $this->quote($lines);
+            $quote = $this->quote($sale, $lines);
             if (! hash_equals($quote['quote'], $body['quote'])) {
                 throw new ConflictHttpException('Return availability or the refund amount changed. Review the refund again.');
             }
-            PosCashDrawer::requireAvailableCash($session, (int) $quote['total_minor']);
+            $cash = (int) $quote['cash_refund_minor'];
+            $credit = (int) $quote['credit_reduction_minor'];
+            $session = $cash > 0 || $sale->payment_method === 'cash' ? PosCashDrawer::requireSession($drawer, $session) : null;
+            PosCashDrawer::requireAvailableCash($session, $cash);
             // Cost snapshots don't affect the quoted cash amount or the retry fingerprint.
             foreach ($lines as &$line) {
                 $original = $sale->lines[$line['line']]['cost_minor'] ?? null;
@@ -92,7 +95,13 @@ class PosRefundController extends Controller
                     return $line;
                 }, $lines), 'posted_at' => now(),
             ]);
-            $refund->forceFill(PosGrossMargin::snapshot($lines, 'amount_minor', 'cost_reversal_minor'))->save();
+            $refund->forceFill([
+                'cash_refund_minor' => $cash, 'credit_reduction_minor' => $credit,
+            ] + PosGrossMargin::snapshot($lines, 'amount_minor', 'cost_reversal_minor'))->save();
+            if ($credit > 0) {
+                $split = PosKhata::refundSplit($sale, (int) $quote['total_minor']);
+                PosKhata::applyReturn($split['bill'], $actor, $refund->id, $credit);
+            }
             foreach ($lines as $line) {
                 if ($line['restock']) {
                     // A locking re-read observes the latest value, not an older InnoDB snapshot.
@@ -100,7 +109,9 @@ class PosRefundController extends Controller
                     PosInventory::move($product, $actor, 'return', $line['qty_milli'], 'Return #'.$refund->id.' for sale '.$sale->reference.($sale->business_date ? ' ('.$sale->business_date.')' : ''), ['refund_id' => $refund->id], $line['cost_reversal_minor']);
                 }
             }
-            PosCashDrawer::add($session, 'refunds_minor', (int) $quote['total_minor']);
+            if ($cash > 0) {
+                PosCashDrawer::add($session, 'refunds_minor', $cash);
+            }
 
             return response()->json($refund->receipt($sale), 201);
         });
@@ -108,7 +119,7 @@ class PosRefundController extends Controller
 
     private function requireCashSale(PosOrder $order): void
     {
-        abort_unless($order->finalized_at && $order->payment_method === 'cash', 422, 'Only finalized cash sales are eligible for cash refunds.');
+        abort_unless($order->finalized_at && in_array($order->payment_method, ['cash', 'credit'], true), 422, 'Only finalized cash or Udhar sales are eligible for returns.');
     }
 
     private function input(Request $request, bool $post = false): array
@@ -193,9 +204,19 @@ class PosRefundController extends Controller
         return $result;
     }
 
-    private function quote(array $lines): array
+    private function quote(PosOrder $sale, array $lines): array
     {
-        return ['quote' => $this->hash($lines), 'total_minor' => (string) array_sum(array_column($lines, 'amount_minor')), 'lines' => $lines];
+        $total = (int) array_sum(array_column($lines, 'amount_minor'));
+        $split = $sale->payment_method === 'credit'
+            ? PosKhata::refundSplit($sale, $total)
+            : ['cash_refund_minor' => $total, 'credit_reduction_minor' => 0];
+        $cash = (string) $split['cash_refund_minor'];
+        $credit = (string) $split['credit_reduction_minor'];
+        return [
+            'quote' => $this->hash($sale->payment_method === 'credit' ? [$lines, $cash, $credit] : $lines),
+            'total_minor' => (string) $total, 'cash_refund_minor' => $cash,
+            'credit_reduction_minor' => $credit, 'lines' => $lines,
+        ];
     }
 
     private function hash(array $payload): string

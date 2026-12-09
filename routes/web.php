@@ -9,6 +9,7 @@ use App\Http\Controllers\PosCheckoutRecoveryController;
 use App\Http\Controllers\PosRefundController;
 use App\Http\Controllers\PosCatalogController;
 use App\Http\Controllers\PosManagementController;
+use App\Http\Controllers\PosKhataController;
 use App\Http\Controllers\PosInventoryController;
 use App\Http\Controllers\PosOrderController;
 use App\Http\Controllers\PosPurchaseReceiptController;
@@ -49,6 +50,10 @@ Route::prefix('api/pos')->group(function (): void {
         Route::get('/suppliers/{supplier}/payments', [PosSupplierPaymentController::class, 'supplier'])->whereNumber('supplier');
         Route::get('/inventory', [PosInventoryController::class, 'index']);
         Route::get('/inventory/alerts', [PosInventoryController::class, 'alerts']);
+        Route::get('/khata', [PosKhataController::class, 'index']);
+        Route::get('/khata/{customer}', [PosKhataController::class, 'show'])->whereNumber('customer');
+        Route::get('/khata/{customer}/entries/{uuid}', [PosKhataController::class, 'status'])->whereNumber('customer')->whereUuid('uuid');
+        Route::post('/khata/{customer}/entries', [PosKhataController::class, 'store'])->whereNumber('customer');
         Route::get('/reports/sales', PosSalesReportController::class);
         Route::get('/reports/export/{kind}', PosReportExportController::class)->whereIn('kind', ['sales', 'refunds', 'drawer-closings']);
         Route::get('/orders/{order}/return-options', [PosRefundController::class, 'options'])->whereNumber('order');
