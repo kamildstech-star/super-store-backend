@@ -32,12 +32,24 @@ class StorefrontStockRaceTest extends TestCase
             $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
             $db = Illuminate\Support\Facades\DB::connection();
             if ($db->getDriverName() !== 'mysql' || ! str_ends_with($db->getDatabaseName(), '_test')) exit(3);
-            echo "READY\n";
-            try {
+            $db->statement('SET SESSION innodb_lock_wait_timeout = 1');
+            $sell = function () use ($db, $argv): void {
                 $db->transaction(function () use ($argv): void {
                     $product = App\Models\PosProduct::with('unit')->lockForUpdate()->findOrFail((int) $argv[1]);
                     App\Services\PosInventory::move($product, App\Models\User::findOrFail((int) $argv[2]), 'sale', -1000, 'Last pack fixture');
                 });
+            };
+            try {
+                $sell();
+                echo "SOLD BEFORE HOLD COMMITTED\n";
+                exit(4);
+            } catch (Illuminate\Database\QueryException $e) {
+                if ((int) ($e->errorInfo[1] ?? 0) !== 1205) throw $e;
+                echo "BLOCKED BY ROW LOCK\n";
+            }
+            $db->statement('SET SESSION innodb_lock_wait_timeout = 8');
+            try {
+                $sell();
                 echo "SOLD\n";
             } catch (Illuminate\Validation\ValidationException $e) {
                 if (! str_contains($e->errors()['quantity'][0] ?? '', 'reserved')) throw $e;
@@ -49,7 +61,10 @@ class StorefrontStockRaceTest extends TestCase
             $db->beginTransaction();
             PosOnlineStock::reserve($hold, [$product->id => 1000]);
             $buyer->start();
-            $this->assertTrue($buyer->waitUntil(fn ($type, $output) => str_contains($output, 'READY')));
+            $this->assertTrue(
+                $buyer->waitUntil(fn ($type, $output) => str_contains($output, 'BLOCKED BY ROW LOCK')),
+                $buyer->getOutput().$buyer->getErrorOutput(),
+            );
             $this->assertTrue($buyer->isRunning());
             $db->commit();
             $buyer->wait();
