@@ -186,3 +186,9 @@ off hides the module and stops new credit sales and ledger writes. It neither
 clears balances nor changes receipts, report history, cash totals or the
 ability to return existing credit sales. Turn it on again to resume managing
 balances. Run the matching backend migration before changing the switch.
+
+### Market Select online catalog
+
+Run `php artisan migrate` to add the storefront tables (no reseed). In POS Products, edit an active product with a whole-piece or fixed-pack unit, enable **Publish online**, and save. Existing products are hidden by default. The public `GET /api/store/catalog` route uses the POS Sale Price and exposes only published product details, a stock-available flag and an optional re-encoded thumbnail. Enable PHP GD for photos. POS access and its private catalog routes are unchanged. To test online, set `NUXT_STOREFRONT_DEMO=false` and `NUXT_POS_API_BASE=http://127.0.0.1:8000` in POS-Store.
+
+The register uses sellable stock (physical minus reserved); stock movement history continues to record physical quantities. Internal reservation/release operations acquire the same product row locks as stock movements and never create sales or drawer transactions. No public order, reservation or checkout write route is enabled. Do not use the reservation service from an external integration until an order lifecycle can release holds on cancel/expiry and turn them into physical movements at dispatch.

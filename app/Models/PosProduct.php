@@ -9,7 +9,7 @@ class PosProduct extends Model
 {
     protected $fillable = [
         'sku', 'internal_code', 'barcode', 'supplier_id', 'category_id', 'unit_id', 'name', 'price_minor', 'retail_price_minor', 'image_path', 'is_active',
-        'sort_order', 'art_shape', 'art_ink', 'art_tone', 'art_label',
+        'online_published', 'online_description', 'sort_order', 'art_shape', 'art_ink', 'art_tone', 'art_label',
     ];
 
     protected $hidden = ['image_path'];
@@ -25,9 +25,19 @@ class PosProduct extends Model
         ], false) : null;
     }
 
+    public function sellableStockMilli(): int
+    {
+        return max(0, $this->stock_milli - (int) $this->reserved_milli);
+    }
+
+    public function isOnlineSellableUnit(): bool
+    {
+        return $this->online_published && $this->is_active && $this->unit?->quantity_precision === 0;
+    }
+
     protected function casts(): array
     {
-        return ['price_minor' => 'integer', 'retail_price_minor' => 'integer', 'is_active' => 'boolean', 'stock_milli' => 'integer', 'stock_value_minor' => 'integer', 'cost_revision' => 'integer', 'low_stock_milli' => 'integer'];
+        return ['online_published' => 'boolean', 'reserved_milli' => 'integer', 'price_minor' => 'integer', 'retail_price_minor' => 'integer', 'is_active' => 'boolean', 'stock_milli' => 'integer', 'stock_value_minor' => 'integer', 'cost_revision' => 'integer', 'low_stock_milli' => 'integer'];
     }
 
     public function category(): BelongsTo

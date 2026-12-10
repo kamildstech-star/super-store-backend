@@ -38,6 +38,9 @@ final class PosInventory
         if ($balance < 0) {
             throw ValidationException::withMessages(['quantity' => "Insufficient stock for {$product->name}."]);
         }
+        if ($delta < 0 && $balance < (int) $product->reserved_milli) {
+            throw ValidationException::withMessages(['quantity' => "Some stock for {$product->name} is reserved for online orders."]);
+        }
         $oldQuantity = $product->stock_milli;
         $oldValue = $oldQuantity === 0 ? 0 : $product->stock_value_minor;
         if ($delta > 0) {

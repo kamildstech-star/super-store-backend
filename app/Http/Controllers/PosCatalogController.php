@@ -27,7 +27,7 @@ class PosCatalogController extends Controller
                 'category' => $product->category->slug,
                 'unit' => $product->unit->code,
                 'price_minor' => $product->price_minor,
-                'stock_milli' => $product->stock_milli,
+                'stock_milli' => $product->sellableStockMilli(),
                 'image_url' => $product->image_url,
                 'art' => [
                     'shape' => $product->art_shape,

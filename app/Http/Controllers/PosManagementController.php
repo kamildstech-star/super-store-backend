@@ -113,15 +113,20 @@ class PosManagementController extends Controller
                     $data['internal_code'] = $codes->next();
                 }
                 try {
-                    $record = $opening === 0 ? $type::create($data) : DB::transaction(function () use ($request, $data, $opening) {
+                    $record = $opening === 0 && empty($data['online_published']) ? $type::create($data) : DB::transaction(function () use ($request, $data, $opening) {
                         $unit = PosUnit::query()->lockForUpdate()->findOrFail($data['unit_id']);
+                        if (! empty($data['online_published']) && $unit->quantity_precision !== 0) {
+                            throw ValidationException::withMessages(['online_published' => 'Publish only whole-piece or fixed-pack units.']);
+                        }
                         if ($opening % (10 ** (3 - $unit->quantity_precision)) !== 0) {
                             $message = $unit->quantity_precision === 0 ? 'Enter a whole number for opening stock.'
                                 : "Opening stock allows at most {$unit->quantity_precision} decimal places for this unit.";
                             throw ValidationException::withMessages(['opening_quantity' => $message]);
                         }
                         $product = PosProduct::create($data)->refresh()->setRelation('unit', $unit);
-                        PosInventory::move($product, $request->user(), 'opening', $opening, 'Opening stock entered when creating the product.');
+                        if ($opening > 0) {
+                            PosInventory::move($product, $request->user(), 'opening', $opening, 'Opening stock entered when creating the product.');
+                        }
 
                         return $product->unsetRelation('unit');
                     }, 3);
@@ -156,12 +161,23 @@ class PosManagementController extends Controller
                 }
                 if ($resource === 'units' && (int) $data['quantity_precision'] !== $record->quantity_precision) {
                     $ids = PosProduct::where('unit_id', $record->id)->orderBy('id')->lockForUpdate()->pluck('id');
+                    if (PosProduct::whereIn('id', $ids)->where('online_published', true)->exists()) {
+                        throw ValidationException::withMessages(['quantity_precision' => 'Unpublish this unit’s online products before changing the precision.']);
+                    }
                     if (PosStockMovement::whereIn('product_id', $ids)->exists()) {
                         throw ValidationException::withMessages(['quantity_precision' => 'This unit has stock history. Create a new unit to use a different precision.']);
                     }
                 }
                 $replaced = null;
                 if ($resource === 'products') {
+                    if (($data['online_published'] ?? $record->online_published)
+                        && PosUnit::query()->lockForUpdate()->findOrFail($data['unit_id'])->quantity_precision !== 0) {
+                        throw ValidationException::withMessages(['online_published' => 'Publish only whole-piece or fixed-pack units.']);
+                    }
+                    if ((int) $record->reserved_milli > 0 &&
+                        ((! ($data['is_active'] ?? $record->is_active)) || (int) $data['unit_id'] !== (int) $record->unit_id)) {
+                        throw ValidationException::withMessages(['is_active' => 'Release online stock reservations before archiving or changing the unit.']);
+                    }
                     if ($request->hasFile('image')) {
                         $uploaded ??= PosProductImage::save($request->file('image'));
                         $data['image_path'] = $uploaded;
@@ -195,7 +211,13 @@ class PosManagementController extends Controller
     {
         $record = self::TYPES[$resource]::findOrFail($id);
         if ($resource === 'products') {
-            $record->update(['is_active' => false]);
+            DB::transaction(function () use ($id): void {
+                $product = PosProduct::query()->lockForUpdate()->findOrFail($id);
+                if ((int) $product->reserved_milli > 0) {
+                    throw ValidationException::withMessages(['is_active' => 'Release online stock reservations before archiving.']);
+                }
+                $product->update(['is_active' => false, 'online_published' => false]);
+            }, 3);
         } elseif ($resource === 'customers') {
             $record->delete();
         } else {
@@ -247,6 +269,8 @@ class PosManagementController extends Controller
                 'unit_id' => ['required', 'integer', 'exists:pos_units,id'],
                 'supplier_id' => ['nullable', 'integer', 'exists:pos_suppliers,id'],
                 'is_active' => ['sometimes', 'boolean'],
+                'online_published' => ['sometimes', 'boolean'],
+                'online_description' => ['nullable', 'string', 'max:1200'],
                 'opening_quantity' => $record ? ['prohibited'] : ['nullable', 'numeric', 'decimal:0,3', 'between:0,1000000'],
             ],
             'categories' => $record ? [] : ['slug' => ['required', 'string', 'max:48', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', 'not_in:all', $unique('slug')]],
@@ -262,6 +286,13 @@ class PosManagementController extends Controller
         if ($resource === 'products') {
             if ($record) {
                 unset($data['opening_quantity']);
+            }
+            $published = (bool) ($data['online_published'] ?? $record?->online_published ?? false);
+            $active = (bool) ($data['is_active'] ?? $record?->is_active ?? true);
+            if (! $active) {
+                $data['online_published'] = false;
+            } elseif ($published && PosUnit::query()->whereKey($data['unit_id'])->value('quantity_precision') != 0) {
+                throw ValidationException::withMessages(['online_published' => 'Publish only whole-piece or fixed-pack units.']);
             }
             // Older clients only send price_minor (the POS sale price).
             $data['retail_price_minor'] ??= $record?->retail_price_minor ?? $data['price_minor'];

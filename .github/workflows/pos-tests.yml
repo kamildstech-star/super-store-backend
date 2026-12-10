@@ -2,7 +2,7 @@ name: POS backend tests
 
 on:
   push:
-    branches: [main, feature/udhar-khata, feature/khata-switch]
+    branches: [main, feature/udhar-khata, feature/khata-switch, feature/storefront-catalog]
   pull_request:
     branches: [main]
 
@@ -32,7 +32,7 @@ jobs:
       - name: PHP and extensions
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y php8.3-cli php8.3-sqlite3 php8.3-mysql php8.3-mbstring php8.3-xml php8.3-curl
+          sudo apt-get install -y php8.3-cli php8.3-sqlite3 php8.3-mysql php8.3-mbstring php8.3-xml php8.3-curl php8.3-gd
           sudo update-alternatives --set php /usr/bin/php8.3
       - run: composer install --no-interaction --prefer-dist --no-progress
       - name: Create a disposable application key
@@ -40,7 +40,7 @@ jobs:
           printf 'APP_KEY=base64:%s\n' "$(php -r 'echo base64_encode(random_bytes(32));')" >> "$GITHUB_ENV"
       - name: Full SQLite suite
         run: vendor/bin/phpunit
-      - name: Udhar tests on MySQL
+      - name: Udhar and storefront tests on MySQL
         env:
           DB_CONNECTION: mysql
           DB_HOST: 127.0.0.1
@@ -48,4 +48,8 @@ jobs:
           DB_DATABASE: super_store_ci_test
           DB_USERNAME: pos_test
           DB_PASSWORD: local-ci-fixtures-only
-        run: vendor/bin/phpunit --filter 'test_(udhar_receipts|credit_checkout|khata_switch)'
+        run: |
+          vendor/bin/phpunit --filter 'test_(udhar_receipts|credit_checkout|khata_switch)'
+          vendor/bin/phpunit --filter test_storefront
+
+
