@@ -6,6 +6,7 @@ use App\Models\PosCustomer;
 use App\Services\PosCashDrawer;
 use App\Services\PosKhata;
 use App\Services\PosListing;
+use App\Services\PosReportRange;
 use App\Services\PosStoreProfile;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
@@ -46,6 +47,62 @@ class PosKhataController extends Controller
             'entry_page' => ['sometimes', 'integer', 'between:1,1000000'],
         ]);
         return $this->response(DB::transaction(fn () => $this->detail(PosCustomer::withTrashed()->findOrFail($customer), $pages)));
+    }
+
+    public function statement(Request $request, int $customer): JsonResponse
+    {
+        PosStoreProfile::requireKhata();
+        $request->merge(['period' => 'custom']);
+        $range = PosReportRange::fromRequest($request);
+        $generatedAt = CarbonImmutable::now('UTC');
+        $today = $generatedAt->setTimezone($range->end->getTimezone())->startOfDay();
+        if ($range->end->greaterThan($today)) {
+            throw ValidationException::withMessages(['to' => 'Choose an end date no later than today (PKT).']);
+        }
+
+        $maxEntries = 1000;
+        $base = DB::table('pos_khata_entries')->where('customer_id', $customer);
+        $before = fn ($cutoff) => (clone $base)->where('created_at', '<', $cutoff)
+            ->where('created_at', '<=', $generatedAt)->selectRaw('COALESCE(SUM(amount_minor), 0)');
+        $events = (clone $base)->where('created_at', '>=', $range->utcStart())
+            ->where('created_at', '<', $range->utcEnd())->where('created_at', '<=', $generatedAt)
+            ->select(['id', 'customer_id', 'kind', 'created_at', 'amount_minor', 'refund_id', 'reference', 'reverses_id'])
+            ->orderBy('created_at')->orderBy('id')->limit($maxEntries + 1);
+
+        // One read snapshot for the two balances and every included posting, even at READ COMMITTED.
+        $rows = DB::table('pos_customers as c')->where('c.id', $customer)
+            ->leftJoinSub($events, 'e', 'e.customer_id', '=', 'c.id')
+            ->select(['c.name as customer_name', 'e.id', 'e.kind', 'e.created_at',
+                'e.amount_minor', 'e.refund_id', 'e.reference', 'e.reverses_id'])
+            ->selectSub($before($range->utcStart()), 'opening_minor')
+            ->selectSub($before($range->utcEnd()), 'closing_minor')
+            ->orderBy('e.created_at')->orderBy('e.id')->get();
+        abort_if($rows->isEmpty(), 404);
+        if ($rows->count() > $maxEntries) {
+            throw ValidationException::withMessages(['to' => 'This statement has more than 1,000 entries. Choose a shorter date range.']);
+        }
+        $first = $rows->first();
+
+        return $this->response([
+            'customer' => ['id' => $customer, 'name' => $first->customer_name],
+            'range' => $range->data(),
+            'generated_at' => $generatedAt->toAtomString(),
+            'includes_today' => $range->end->equalTo($today),
+            'opening_minor' => (string) $first->opening_minor,
+            'closing_minor' => (string) $first->closing_minor,
+            'entries' => $rows->filter(fn ($e) => $e->id !== null)->values()->map(fn ($e) => [
+                'id' => (int) $e->id,
+                'kind' => $e->kind,
+                'posted_at' => CarbonImmutable::parse($e->created_at, 'UTC')->toAtomString(),
+                'amount_minor' => (string) $e->amount_minor,
+                'reference' => match ($e->kind) {
+                    'sale' => $e->reference ?? 'KH-'.$e->id,
+                    'return', 'refund' => $e->refund_id ? 'RF-'.str_pad((string) $e->refund_id, 3, '0', STR_PAD_LEFT) : 'KH-'.$e->id,
+                    default => 'KH-'.$e->id,
+                },
+                'reverses_id' => $e->reverses_id === null ? null : (int) $e->reverses_id,
+            ])->all(),
+        ]);
     }
 
     public function status(Request $request, int $customer, string $uuid): JsonResponse

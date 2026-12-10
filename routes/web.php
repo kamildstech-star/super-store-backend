@@ -52,6 +52,7 @@ Route::prefix('api/pos')->group(function (): void {
         Route::get('/inventory/alerts', [PosInventoryController::class, 'alerts']);
         Route::get('/khata', [PosKhataController::class, 'index']);
         Route::get('/khata/{customer}', [PosKhataController::class, 'show'])->whereNumber('customer');
+        Route::get('/khata/{customer}/statement', [PosKhataController::class, 'statement'])->whereNumber('customer');
         Route::get('/khata/{customer}/entries/{uuid}', [PosKhataController::class, 'status'])->whereNumber('customer')->whereUuid('uuid');
         Route::post('/khata/{customer}/entries', [PosKhataController::class, 'store'])->whereNumber('customer');
         Route::get('/reports/sales', PosSalesReportController::class);
