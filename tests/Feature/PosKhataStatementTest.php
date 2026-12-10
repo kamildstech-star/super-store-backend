@@ -27,7 +27,7 @@ class PosKhataStatementTest extends TestCase
 
     public function test_udhar_receipts_statement_is_historical_complete_and_customer_scoped(): void
     {
-        $actor = User::factory()->create();
+        $actor = User::create(['name' => 'Statement operator', 'email' => 'statement-operator@example.test', 'password' => 'fixture-password']);
         $customer = PosCustomer::create(['name' => 'Statement customer']);
         $other = PosCustomer::create(['name' => 'Different customer']);
         $base = '/api/pos/khata/'.$customer->id.'/statement';
