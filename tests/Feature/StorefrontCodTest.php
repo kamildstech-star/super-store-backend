@@ -209,4 +209,91 @@ class StorefrontCodTest extends TestCase
         $this->assertDatabaseHas('pos_products', ['id' => $p->id, 'stock_milli' => 1000, 'reserved_milli' => 0]);
         $this->assertSame(0, DB::table('pos_stock_movements')->whereNotNull('store_order_id')->count());
     }
+
+    private function resolutionOrder(PosProduct $p, string $token, int $qty = 1): string
+    {
+        $quote = $this->withToken($token)->postJson('/api/store/checkout/quote', [
+            'items' => [['product_id' => $p->id, 'quantity' => $qty, 'expected_price_minor' => 24000]],
+        ])->assertOk()->json();
+        $ref = $this->postJson('/api/store/orders', ['attempt_id' => (string) Str::uuid(), 'quote_token' => $quote['quote_token']])
+            ->assertCreated()->json('order.reference');
+        $this->withToken($token)->postJson('/api/pos/online-orders/'.$ref.'/resolutions/collection', ['collected_minor' => 24000])->assertUnauthorized();
+        $this->flushHeaders();
+        $this->actingAs(User::create(['name' => 'Manager', 'email' => 'manager-resolution@example.test', 'password' => 'staff-only-secret']));
+        foreach (['confirmed', 'packed', 'dispatched'] as $status) {
+            $this->postJson('/api/pos/online-orders/'.$ref.'/status', ['status' => $status])->assertOk();
+        }
+
+        return $ref;
+    }
+
+    public function test_storefront_failed_delivery_and_partial_physical_returns_restore_only_sellable_stock(): void
+    {
+        $this->enable();
+        $p = $this->item();
+        $p->forceFill(['stock_milli' => 3000, 'stock_value_minor' => 30001])->save();
+        $token = $this->shop();
+        $ref = $this->resolutionOrder($p, $token, 3);
+        $path = '/api/pos/online-orders/'.$ref;
+        $p1 = ['product_id' => $p->id, 'received' => 1, 'restock' => 1];
+        $first = ['reference' => 'RET/001', 'lines' => [$p1]];
+        $this->postJson($path.'/resolutions/return', $first)->assertConflict();
+        $this->postJson($path.'/status', ['status' => 'failed_delivery'])->assertUnprocessable();
+        $this->postJson($path.'/status', ['status' => 'failed_delivery', 'reason' => 'Customer refused parcel'])->assertOk();
+        $this->assertDatabaseHas('pos_products', ['id' => $p->id, 'stock_milli' => 0, 'reserved_milli' => 0]);
+        $this->postJson($path.'/resolutions/collection', ['collected_minor' => 0])->assertConflict();
+        $this->postJson($path.'/resolutions/return', $first)->assertOk()
+            ->assertJsonPath('order.status', 'failed_delivery')->assertJsonPath('order.resolution.returns.0.due', 2);
+        $this->postJson($path.'/resolutions/return', array_replace($first, ['reference' => 'ret/001']))->assertOk();
+        $this->postJson($path.'/resolutions/return', $first + ['note' => 'Changed on retry'])->assertConflict();
+        $tooMany = ['reference' => 'RET/002', 'lines' => [array_replace($p1, ['received' => 3, 'restock' => 1])]];
+        $this->postJson($path.'/resolutions/return', $tooMany)->assertUnprocessable();
+        $second = ['reference' => 'RET/002', 'lines' => [array_replace($p1, ['received' => 2, 'restock' => 1])]];
+        $this->postJson($path.'/resolutions/return', $second)->assertUnprocessable()->assertJsonValidationErrors('note');
+        $second['note'] = 'One box crushed; not sellable';
+        $this->postJson($path.'/resolutions/return', $second)->assertOk()
+            ->assertJsonPath('order.status', 'returned')
+            ->assertJsonPath('order.resolution.returns.0.restocked', 2);
+        $this->postJson($path.'/resolutions/return', $second)->assertOk();
+        $this->postJson($path.'/resolutions/return', array_replace($second, ['reference' => 'RET/003']))->assertConflict();
+        $this->assertDatabaseHas('pos_products', ['id' => $p->id, 'stock_milli' => 2000, 'reserved_milli' => 0, 'stock_value_minor' => 20001]);
+        $this->assertSame(2, DB::table('pos_stock_movements')->where('type', 'online_return')->count());
+        $this->withToken($token)->getJson('/api/store/orders/'.$ref)->assertOk()
+            ->assertJsonPath('order.status', 'returned')->assertJsonMissingPath('order.resolution');
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+    }
+
+    public function test_storefront_cod_settlement_is_separate_and_supports_partial_remittance_without_double_counting(): void
+    {
+        $this->enable();
+        $p = $this->item();
+        $ref = $this->resolutionOrder($p, $this->shop());
+        $path = '/api/pos/online-orders/'.$ref;
+        $settlement = ['reference' => 'COURIER-1', 'cash_minor' => 14000, 'fee_minor' => 1000, 'tax_minor' => 0];
+        $this->postJson($path.'/resolutions/collection', ['collected_minor' => 29000])->assertConflict();
+        $this->postJson($path.'/status', ['status' => 'delivered'])->assertOk()
+            ->assertJsonPath('order.resolution.cod.collected_minor', null);
+        $this->postJson($path.'/resolutions/settlement', $settlement)->assertConflict();
+        $this->postJson($path.'/resolutions/collection', ['collected_minor' => 28000])->assertUnprocessable();
+        $collection = ['collected_minor' => 28000, 'note' => 'Rider reported short collection'];
+        $this->postJson($path.'/resolutions/collection', $collection)->assertOk()
+            ->assertJsonPath('order.resolution.cod.order_short_minor', 1000);
+        $this->postJson($path.'/resolutions/collection', $collection)->assertOk();
+        $this->postJson($path.'/resolutions/collection', ['collected_minor' => 29000])->assertConflict();
+        $this->postJson($path.'/resolutions/settlement', $settlement)->assertOk()->assertJsonPath('order.resolution.cod.due_minor', 13000);
+        $this->postJson($path.'/resolutions/settlement', $settlement)->assertOk()->assertJsonPath('order.resolution.cod.received_minor', 14000);
+        $tooMuch = array_replace($settlement, ['reference' => 'COURIER-2']);
+        $this->postJson($path.'/resolutions/settlement', $tooMuch)->assertUnprocessable();
+        $last = array_replace($tooMuch, ['cash_minor' => 12600, 'fee_minor' => 0, 'tax_minor' => 400]);
+        $this->postJson($path.'/resolutions/settlement', $last)->assertOk()
+            ->assertJsonPath('order.resolution.cod.received_minor', 26600)
+            ->assertJsonPath('order.resolution.cod.fee_minor', 1000)
+            ->assertJsonPath('order.resolution.cod.tax_minor', 400)
+            ->assertJsonPath('order.resolution.cod.due_minor', 0)
+            ->assertJsonCount(3, 'order.resolution.entries');
+        $this->postJson($path.'/resolutions/settlement', array_replace($last, ['reference' => 'COURIER-3']))->assertUnprocessable();
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+        $this->assertDatabaseCount('pos_orders', 0);
+        $this->assertDatabaseCount('store_order_resolutions', 3);
+    }
 }

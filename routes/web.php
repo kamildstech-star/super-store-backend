@@ -86,6 +86,7 @@ Route::prefix('api/pos')->group(function (): void {
         Route::get('/online-orders', [PosOnlineOrderController::class, 'index']);
         Route::get('/online-orders/{order}', [PosOnlineOrderController::class, 'show'])->whereUuid('order');
         Route::post('/online-orders/{order}/status', [PosOnlineOrderController::class, 'update'])->whereUuid('order');
+        Route::post('/online-orders/{order}/resolutions/{kind}', [PosOnlineOrderController::class, 'resolve'])->whereUuid('order')->whereIn('kind', ['return', 'collection', 'settlement']);
         Route::get('/orders', [PosOrderController::class, 'index']);
         Route::post('/orders', [PosOrderController::class, 'store']);
         Route::put('/orders/{order}', [PosOrderController::class, 'update'])->whereNumber('order');

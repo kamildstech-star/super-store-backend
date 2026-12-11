@@ -2,7 +2,7 @@ name: POS backend tests
 
 on:
   push:
-    branches: [main, feature/udhar-khata, feature/khata-switch, feature/storefront-catalog, feature/storefront-cod, feature/storefront-fulfillment]
+    branches: [main, feature/udhar-khata, feature/khata-switch, feature/storefront-catalog, feature/storefront-cod, feature/storefront-fulfillment, feature/storefront-resolution]
   pull_request:
     branches: [main]
 

@@ -11,7 +11,9 @@ final class StorefrontFulfillment
         'pending' => ['confirmed', 'cancelled'],
         'confirmed' => ['packed', 'cancelled'],
         'packed' => ['dispatched', 'cancelled'],
-        'dispatched' => ['delivered'],
+        'dispatched' => ['delivered', 'failed_delivery'],
+        'failed_delivery' => [],
+        'returned' => [],
         'delivered' => [],
         'cancelled' => [],
         'expired' => [],
@@ -34,7 +36,11 @@ final class StorefrontFulfillment
     {
         $status = self::status($order);
 
-        return array_replace(StorefrontOrders::project($order), [
+        $project = StorefrontOrders::project($order);
+        $records = StorefrontResolution::records($order->id);
+
+        return array_replace($project, [
+            'resolution' => StorefrontResolution::summary($order, $project['lines'], $records),
             'status' => $status,
             'actions' => self::NEXT[$status],
             'events' => DB::table('store_order_events')->where('store_order_id', $order->id)

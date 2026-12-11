@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\StorefrontFulfillment;
+use App\Services\StorefrontResolution;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -51,19 +52,41 @@ final class PosOnlineOrderController extends Controller
     public function update(Request $request, string $order): JsonResponse
     {
         $data = $request->validate([
-            'status' => ['required', Rule::in(['confirmed', 'packed', 'dispatched', 'delivered', 'cancelled'])],
+            'status' => ['required', Rule::in(['confirmed', 'packed', 'dispatched', 'delivered', 'cancelled', 'failed_delivery'])],
             'courier' => ['prohibited_unless:status,dispatched', 'nullable', 'string', 'max:120'],
             'tracking_reference' => ['prohibited_unless:status,dispatched', 'nullable', 'string', 'max:120'],
-            'reason' => ['required_if:status,cancelled', 'prohibited_unless:status,cancelled', 'nullable', 'string', 'max:240'],
+            'reason' => ['required_if:status,cancelled,failed_delivery', 'prohibited_unless:status,cancelled,failed_delivery', 'nullable', 'string', 'max:240'],
         ]);
         StorefrontFulfillment::transition($order, $data, $request->user());
 
         return $this->respond($order);
     }
 
+    public function resolve(Request $request, string $order, string $kind): JsonResponse
+    {
+        $amount = ['required', 'integer', 'between:0,9000000000000000'];
+        $reference = ['required', 'regex:/\A[a-z0-9][a-z0-9._\/-]{0,63}\z/i'];
+        $rules = match ($kind) {
+            'return' => [
+                'reference' => $reference,
+                'lines' => ['required', 'array', 'list', 'min:1', 'max:100'],
+                'lines.*' => ['required', 'array:product_id,received,restock'],
+                'lines.*.product_id' => ['required', 'integer', 'min:1', 'distinct'],
+                'lines.*.received' => ['required', 'integer', 'between:1,99'],
+                'lines.*.restock' => ['required', 'integer', 'between:0,99'],
+            ],
+            'collection' => ['collected_minor' => $amount],
+            'settlement' => ['reference' => $reference, 'cash_minor' => $amount, 'fee_minor' => $amount, 'tax_minor' => $amount],
+        };
+        $data = $request->validate($rules + ['note' => ['nullable', 'string', 'max:240']]);
+        StorefrontResolution::record($order, $kind, $data, $request->user());
+
+        return $this->respond($order);
+    }
+
     private function respond(string $order): JsonResponse
     {
-        return response()->json(['order' => StorefrontFulfillment::detail(StorefrontFulfillment::order($order))])
+        return response()->json(['order' => DB::transaction(fn () => StorefrontFulfillment::detail(StorefrontFulfillment::order($order)))])
             ->header('Cache-Control', 'private, no-store');
     }
 }
