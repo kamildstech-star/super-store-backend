@@ -232,3 +232,7 @@ In a **Delivered** order, use **Record courier collection** for actual customer 
 4. Open **Sign In → Forgot password?**, request a link for your synthetic customer, open it from your own test mailbox or mail catcher, and set a new password. The token expires after 30 minutes, works once, and revokes all previous storefront sessions for that account. It does not touch staff or Khata accounts. A fresh request replaces the earlier link after a two-minute cooldown. The public response does not confirm whether the account exists.
 
 If no email arrives, check the dedicated worker, its failed job status, SMTP config and your test mailbox. Requests older than five minutes in the queue are skipped rather than sending stale links. No real email send or public launch is required to run the feature tests.
+
+#### XAMPP/MariaDB: migration 000029 reports SQLSTATE 1067
+
+Pull the latest backend and rerun `php artisan migrate`. The same pending migration now uses explicit datetime columns for reset issuance and expiry; it does not rely on legacy implicit timestamp defaults. Do not run `migrate:fresh`, roll back earlier migrations, or disable strict SQL mode. A database where the migration already succeeded does not need to rerun it.

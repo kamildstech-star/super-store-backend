@@ -11,8 +11,10 @@ return new class extends Migration
         Schema::create('store_customer_password_resets', function (Blueprint $table): void {
             $table->foreignId('customer_id')->primary()->constrained('store_customers')->cascadeOnDelete();
             $table->char('token_hash', 64)->unique();
-            $table->timestamp('issued_at');
-            $table->timestamp('expires_at')->index();
+            // Both values are set explicitly by the app. Legacy MariaDB TIMESTAMP
+            // defaults can apply a zero expiry, which strict SQL mode rejects.
+            $table->dateTime('issued_at');
+            $table->dateTime('expires_at')->index();
         });
     }
 
