@@ -138,4 +138,75 @@ class StorefrontCodTest extends TestCase
         $this->assertDatabaseCount('pos_orders', 1);
         $this->assertDatabaseHas('pos_products', ['id' => $p->id, 'stock_milli' => 1000, 'reserved_milli' => 1000]);
     }
+    public function test_storefront_fulfillment_moves_stock_once_and_never_posts_cash(): void
+    {
+        $this->enable();
+        $p = $this->item();
+        $p->forceFill(['stock_milli' => 2000, 'stock_value_minor' => 30000])->save();
+        $token = $this->shop();
+        $quote = $this->quote($token, $p);
+        $reference = $this->postJson('/api/store/orders', ['attempt_id' => (string) Str::uuid(), 'quote_token' => $quote['quote_token']])
+            ->assertCreated()->json('order.reference');
+        $path = '/api/pos/online-orders/'.$reference;
+        $this->getJson($path)->assertUnauthorized();
+        $this->postJson($path.'/status', ['status' => 'confirmed'])->assertUnauthorized();
+        $this->putJson('/api/store/customer/address', [
+            'recipient' => 'Different recipient', 'phone' => '03000000000', 'address_line' => 'New address', 'city' => 'Test City',
+        ])->assertOk();
+        $this->flushHeaders();
+        $staff = User::create(['name' => 'Manager', 'email' => 'fulfillment@example.test', 'password' => 'staff-only-secret']);
+        $this->actingAs($staff);
+        $this->getJson('/api/pos/online-orders?status=pending&reference='.substr($reference, 0, 8))
+            ->assertOk()->assertJsonCount(1, 'data')->assertJsonMissingPath('data.0.address');
+        $this->getJson($path)->assertOk()->assertJsonPath('order.address.address_line', 'Fixture Lane 12');
+        $this->postJson($path.'/status', ['status' => 'dispatched'])->assertConflict();
+        $this->postJson($path.'/status', ['status' => 'confirmed'])->assertOk()->assertJsonPath('order.status', 'confirmed');
+        $this->travel(61)->minutes();
+        $this->artisan('storefront:expire')->assertSuccessful();
+        $this->assertDatabaseHas('pos_products', ['id' => $p->id, 'stock_milli' => 2000, 'reserved_milli' => 1000]);
+        $this->postJson($path.'/status', ['status' => 'packed'])->assertOk();
+        $dispatch = ['status' => 'dispatched', 'courier' => 'Example Rider', 'tracking_reference' => 'TEST-0001'];
+        $this->postJson($path.'/status', $dispatch)->assertOk()->assertJsonPath('order.events.2.tracking_reference', 'TEST-0001');
+        $this->postJson($path.'/status', $dispatch)->assertOk()->assertJsonCount(3, 'order.events');
+        $this->postJson($path.'/status', array_replace($dispatch, ['tracking_reference' => 'different']))->assertConflict();
+        $this->postJson($path.'/status', ['status' => 'cancelled', 'reason' => 'Do not restock'])->assertConflict();
+        $this->assertDatabaseHas('pos_products', ['id' => $p->id, 'stock_milli' => 1000, 'reserved_milli' => 0, 'stock_value_minor' => 15000]);
+        $this->assertDatabaseHas('pos_stock_movements', ['store_order_id' => $reference, 'product_id' => $p->id, 'delta_milli' => -1000, 'cost_minor' => 15000]);
+        $this->assertSame(1, DB::table('pos_stock_movements')->where('store_order_id', $reference)->count());
+        $this->postJson($path.'/status', ['status' => 'delivered'])->assertOk();
+        $this->withToken($token)->getJson('/api/store/orders/'.$reference)->assertOk()
+            ->assertJsonPath('order.status', 'delivered')->assertJsonMissingPath('order.events');
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+        $this->assertDatabaseCount('pos_orders', 0);
+    }
+
+    public function test_storefront_fulfillment_cancels_once_and_rejects_late_confirmation(): void
+    {
+        $this->enable();
+        $p = $this->item();
+        $token = $this->shop();
+        $staff = User::create(['name' => 'Manager', 'email' => 'cancel@example.test', 'password' => 'staff-only-secret']);
+        $place = function () use ($token, $p): string {
+            $quote = $this->quote($token, $p);
+            return $this->postJson('/api/store/orders', ['attempt_id' => (string) Str::uuid(), 'quote_token' => $quote['quote_token']])
+                ->assertCreated()->json('order.reference');
+        };
+        $first = $place();
+        $this->flushHeaders();
+        $path = '/api/pos/online-orders/'.$first.'/status';
+        $this->actingAs($staff)->postJson($path, ['status' => 'cancelled'])->assertUnprocessable();
+        $body = ['status' => 'cancelled', 'reason' => 'Customer requested cancellation'];
+        $this->postJson($path, $body)->assertOk()->assertJsonPath('order.status', 'cancelled');
+        $this->postJson($path, $body)->assertOk()->assertJsonCount(1, 'order.events');
+        $this->assertDatabaseHas('pos_products', ['id' => $p->id, 'stock_milli' => 1000, 'reserved_milli' => 0]);
+        $second = $place();
+        $this->flushHeaders();
+        DB::table('store_orders')->where('id', $second)->update(['expires_at' => now()]);
+        $this->getJson('/api/pos/online-orders?status=expired')->assertOk()->assertJsonPath('data.0.reference', $second);
+        $this->postJson('/api/pos/online-orders/'.$second.'/status', ['status' => 'confirmed'])->assertConflict();
+        $this->artisan('storefront:expire')->assertSuccessful();
+        $this->assertDatabaseHas('store_orders', ['id' => $second, 'status' => 'expired']);
+        $this->assertDatabaseHas('pos_products', ['id' => $p->id, 'stock_milli' => 1000, 'reserved_milli' => 0]);
+        $this->assertSame(0, DB::table('pos_stock_movements')->whereNotNull('store_order_id')->count());
+    }
 }

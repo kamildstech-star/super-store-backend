@@ -206,3 +206,9 @@ STORE_DELIVERY_FEE_MINOR=5000
 Use `APP_ENV=local` or `testing`; production cannot enable these routes. The fixture delivery fee above is Rs. 50 and is not a live rate. Start `php artisan schedule:work` in a separate terminal during the rehearsal. It runs `storefront:expire` every five minutes to release unconfirmed reservations that are over one hour old. That command can also be run manually. Running it before the due time leaves valid orders alone.
 
 Customer accounts and sessions are separate from staff and Khata. COD places a pending online order and a single reservation on POS stock. It makes no walk-in sale, stock deduction or cash drawer entry. Place-order retries use the same attempt ID. Packing, confirmation, dispatch, cancellations, settlement, verified email and password recovery are not enabled in this phase. Do not use real customer PII in the rehearsal or deploy this mode publicly.
+
+### Rehearse Online Orders fulfillment
+
+Pull the current backend and POS frontend and apply migrations to the local test database from checkout rehearsal. No reseed is needed. Place one synthetic COD order on POS-Store and sign into the counter POS. Select **Online Orders** (truck icon), search by the order reference, and open the detail. Confirm before the deadline, mark packed, then mark dispatched only when the parcel is physically handed over. Courier and tracking reference are optional text. Print the packing slip using the order's saved delivery address. Mark delivered only after delivery is confirmed.
+
+The hold survives confirmation and packing. Dispatch converts it into a single inventory movement per line under the same transaction; retrying does not deduct twice. Pre-dispatch cancellation requires a reason and releases stock; expired pending holds are released by the existing scheduler. Delivery does not record cash, close a drawer, or create a counter sale. Failed delivery, returns and COD settlement are separate work.

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\PosProduct;
+use App\Models\User;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -64,7 +65,7 @@ final class PosOnlineStock
         }, 3);
     }
 
-    // Future order cancellation/expiry calls this in its transaction. No public write route.
+    // Cancellation/expiry calls this inside the order transaction.
     public static function release(string $id): void
     {
         self::validateId($id);
@@ -85,6 +86,43 @@ final class PosOnlineStock
             DB::table('pos_online_stock_holds')->where('id', strtolower($id))
                 ->update(['released_at' => now(), 'updated_at' => now()]);
         }, 3);
+    }
+
+    // Caller owns the order lock and transaction; all paths lock hold before products.
+    public static function requireActive(string $id, array $lines): array
+    {
+        $hold = self::lockHold($id);
+        $expected = [];
+        foreach ($lines as $line) {
+            $expected[(int) $line['product_id']] = (int) $line['quantity'] * 1000;
+        }
+        $reserved = $hold ? json_decode($hold->quantities, true, flags: JSON_THROW_ON_ERROR) : [];
+        ksort($expected, SORT_NUMERIC);
+        ksort($reserved, SORT_NUMERIC);
+        if (! $hold || $hold->released_at !== null || $hold->consumed_at !== null || ! $reserved || $reserved !== $expected) {
+            self::invalid('This order does not have a matching active stock reservation.');
+        }
+
+        return $reserved;
+    }
+
+    public static function consume(string $id, array $lines, User $actor): void
+    {
+        $reserved = self::requireActive($id, $lines);
+        $products = self::lockProducts($reserved);
+        foreach ($reserved as $productId => $quantity) {
+            $product = $products->get($productId);
+            if (! $product || $product->stock_milli < $product->reserved_milli || $product->reserved_milli < $quantity) {
+                self::invalid('Reserved stock is inconsistent. No items were dispatched.');
+            }
+            // Updating this field without saving lets move() validate and persist both
+            // balances together, along with the original inventory cost allocation.
+            $product->reserved_milli -= $quantity;
+            PosInventory::move($product, $actor, 'online_dispatch', -$quantity, 'Online order dispatched', ['store_order_id' => $id]);
+        }
+        DB::table('pos_online_stock_holds')->where('id', $id)->update([
+            'released_at' => now(), 'consumed_at' => now(), 'updated_at' => now(),
+        ]);
     }
 
     private static function lockHold(string $id): ?object

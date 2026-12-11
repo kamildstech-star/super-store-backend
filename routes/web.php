@@ -12,6 +12,7 @@ use App\Http\Controllers\PosManagementController;
 use App\Http\Controllers\PosKhataController;
 use App\Http\Controllers\PosInventoryController;
 use App\Http\Controllers\PosOrderController;
+use App\Http\Controllers\PosOnlineOrderController;
 use App\Http\Controllers\PosPurchaseReceiptController;
 use App\Http\Controllers\PosSalesReportController;
 use App\Http\Controllers\PosReportExportController;
@@ -82,6 +83,9 @@ Route::prefix('api/pos')->group(function (): void {
         Route::post('/checkout-recovery/{id}', [PosCheckoutRecoveryController::class, 'resolve'])->whereUuid('id');
         Route::post('/checkout', [PosOrderController::class, 'checkout']);
         Route::post('/orders/{order}/checkout', [PosOrderController::class, 'checkout'])->whereNumber('order');
+        Route::get('/online-orders', [PosOnlineOrderController::class, 'index']);
+        Route::get('/online-orders/{order}', [PosOnlineOrderController::class, 'show'])->whereUuid('order');
+        Route::post('/online-orders/{order}/status', [PosOnlineOrderController::class, 'update'])->whereUuid('order');
         Route::get('/orders', [PosOrderController::class, 'index']);
         Route::post('/orders', [PosOrderController::class, 'store']);
         Route::put('/orders/{order}', [PosOrderController::class, 'update'])->whereNumber('order');
