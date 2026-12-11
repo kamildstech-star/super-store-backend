@@ -1,0 +1,109 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Services\StoreCustomerSession;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\ValidationException;
+
+class StorefrontAccountController extends Controller
+{
+    public function session(Request $request): JsonResponse
+    {
+        $customer = StoreCustomerSession::customer($request);
+
+        return response()->json(['customer' => $customer ? StoreCustomerSession::profile($customer) : null,
+            'delivery_city' => trim(config('storefront.delivery_city'))]);
+    }
+
+    public function register(Request $request): JsonResponse
+    {
+        $data = $this->credentials($request, true);
+        try {
+            return DB::transaction(function () use ($data) {
+                $id = DB::table('store_customers')->insertGetId([
+                    'name' => $data['name'], 'email' => $data['email'], 'password' => Hash::make($data['password']),
+                    'created_at' => now(), 'updated_at' => now(),
+                ]);
+
+                return $this->signedIn(DB::table('store_customers')->find($id), 201);
+            });
+        } catch (UniqueConstraintViolationException) {
+            throw ValidationException::withMessages(['email' => 'Could not create this account. If you already signed up, sign in.']);
+        }
+    }
+
+    public function login(Request $request): JsonResponse
+    {
+        $data = $this->credentials($request, false);
+        $customer = DB::table('store_customers')->where('email', $data['email'])->first();
+        $valid = Hash::check($data['password'], $customer?->password ?? '$2y$12$0MN8UtbBRcYeG97hDs2mZeobxPmynCoWXVX5.UE6BT78D.kJ6bcJq');
+        if (! $customer || ! $valid) {
+            throw ValidationException::withMessages(['email' => 'Email or password is incorrect.']);
+        }
+        StoreCustomerSession::revoke($request);
+
+        return $this->signedIn($customer);
+    }
+
+    public function logout(Request $request): JsonResponse
+    {
+        StoreCustomerSession::revoke($request);
+
+        return response()->json(['customer' => null]);
+    }
+
+    public function address(Request $request): JsonResponse
+    {
+        $customer = StoreCustomerSession::customer($request);
+        abort_unless($customer, 401);
+        $data = $request->validate([
+            'recipient' => ['required', 'string', 'max:120'],
+            'phone' => ['required', 'string', 'regex:/^[0-9+ ()-]{7,24}$/', function ($attribute, $value, $fail): void {
+                $digits = preg_replace('/\D/', '', $value);
+                if (strlen($digits) < 7 || strlen($digits) > 15) {
+                    $fail('Enter a valid delivery phone number.');
+                }
+            }],
+            'address_line' => ['required', 'string', 'max:250'],
+            'city' => ['required', 'string', 'max:80'],
+        ]);
+        $city = trim(config('storefront.delivery_city'));
+        if (mb_strtolower($data['city']) !== mb_strtolower($city)) {
+            throw ValidationException::withMessages(['city' => "Delivery is available only in {$city} for this preview."]);
+        }
+        $data['city'] = $city;
+        DB::table('store_customers')->where('id', $customer->id)->update([
+            'address' => json_encode($data, JSON_THROW_ON_ERROR), 'updated_at' => now(),
+        ]);
+        $customer->address = json_encode($data, JSON_THROW_ON_ERROR);
+
+        return response()->json(['customer' => StoreCustomerSession::profile($customer)]);
+    }
+
+    private function credentials(Request $request, bool $register): array
+    {
+        if (is_string($request->input('email'))) {
+            $request->merge(['email' => mb_strtolower(trim($request->input('email')))]);
+        }
+        $data = $request->validate([
+            'email' => ['required', 'string', 'email:rfc', 'max:254'],
+            'password' => ['required', 'string', $register ? 'min:12' : 'min:1', 'max:72'],
+        ] + ($register ? ['name' => ['required', 'string', 'max:120']] : []));
+        if (strlen($data['password']) > 72 || str_contains($data['password'], "\0")) {
+            throw ValidationException::withMessages(['password' => 'Use a password of at most 72 bytes with no null characters.']);
+        }
+
+        return $data;
+    }
+
+    private function signedIn(object $customer, int $status = 200): JsonResponse
+    {
+        return response()->json(['customer' => StoreCustomerSession::profile($customer),
+            'token' => StoreCustomerSession::issue((int) $customer->id)], $status);
+    }
+}

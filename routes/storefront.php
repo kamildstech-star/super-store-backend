@@ -9,3 +9,22 @@ Route::prefix('api/store')->group(function (): void {
         ->where('key', '[1-9][0-9]{0,14}-[a-f0-9]{32}\.jpg')
         ->middleware('throttle:180,1,store-images');
 });
+
+Route::prefix('api/store')->group(function (): void {
+    Route::get('checkout/status', fn () => response()->json([
+        'enabled' => \App\Http\Middleware\StorefrontPreviewOnly::enabled(),
+    ])->header('Cache-Control', 'no-store'))->middleware('throttle:120,1,store-checkout-status');
+
+    Route::middleware([\App\Http\Middleware\StorefrontPreviewOnly::class, \App\Http\Middleware\GuardPosBackupWrites::class])->group(function (): void {
+        Route::get('customer/session', [\App\Http\Controllers\StorefrontAccountController::class, 'session'])->middleware('throttle:120,1,store-account-reads');
+        Route::post('customer/register', [\App\Http\Controllers\StorefrontAccountController::class, 'register'])->middleware('throttle:10,1,store-register');
+        Route::post('customer/login', [\App\Http\Controllers\StorefrontAccountController::class, 'login'])->middleware('throttle:15,1,store-login');
+        Route::post('customer/logout', [\App\Http\Controllers\StorefrontAccountController::class, 'logout'])->middleware('throttle:60,1,store-account-writes');
+        Route::put('customer/address', [\App\Http\Controllers\StorefrontAccountController::class, 'address'])->middleware('throttle:60,1,store-account-writes');
+        Route::post('checkout/quote', [\App\Http\Controllers\StorefrontCheckoutController::class, 'quote'])->middleware('throttle:60,1,store-checkout-quote');
+        Route::post('orders', [\App\Http\Controllers\StorefrontCheckoutController::class, 'place'])->middleware('throttle:60,1,store-checkout-place');
+        Route::get('orders', [\App\Http\Controllers\StorefrontCheckoutController::class, 'index'])->middleware('throttle:120,1,store-order-reads');
+        Route::get('orders/attempts/{attempt}', [\App\Http\Controllers\StorefrontCheckoutController::class, 'recover'])->whereUuid('attempt')->middleware('throttle:120,1,store-order-reads');
+        Route::get('orders/{order}', [\App\Http\Controllers\StorefrontCheckoutController::class, 'show'])->whereUuid('order')->middleware('throttle:120,1,store-order-reads');
+    });
+});

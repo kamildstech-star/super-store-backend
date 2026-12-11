@@ -35,3 +35,22 @@ Artisan::command('inspire', function () {
     $this->info('POS user created. Public sign-up is disabled.');
     return 0;
 })->purpose('Create a local POS account without a public registration page');
+
+Artisan::command('storefront:expire', function (): int {
+    $expire = function (): void {
+        $count = \App\Services\StorefrontOrders::expire();
+        \Illuminate\Support\Facades\DB::table('store_customer_sessions')->where('expires_at', '<=', now())->delete();
+        $this->info("Expired {$count} pending online orders.");
+    };
+    if (! \Illuminate\Support\Facades\Schema::hasTable('store_orders')) {
+        return 0;
+    }
+    if (\App\Services\PosBackupGate::enabled() || \App\Services\PosBackupGate::sqlDownloadEnabled()) {
+        \App\Services\PosBackupGate::run(false, $expire);
+    } else {
+        $expire();
+    }
+
+    return 0;
+})->purpose('Release expired unconfirmed storefront inventory holds');
+\Illuminate\Support\Facades\Schedule::command('storefront:expire')->everyFiveMinutes();

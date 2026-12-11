@@ -1,0 +1,199 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\PosProduct;
+use App\Services\PosOnlineStock;
+use App\Services\StoreCustomerSession;
+use App\Services\StorefrontOrders;
+use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+
+class StorefrontCheckoutController extends Controller
+{
+    public function quote(Request $request): JsonResponse
+    {
+        $customer = $this->customer($request);
+        $data = $request->validate([
+            'items' => ['required', 'array', 'list', 'min:1', 'max:100'],
+            'items.*' => ['required', 'array:product_id,quantity,expected_price_minor'],
+            'items.*.product_id' => ['required', 'integer', 'min:1', 'distinct'],
+            'items.*.quantity' => ['required', 'integer', 'between:1,99'],
+            'items.*.expected_price_minor' => ['nullable', 'integer', 'between:0,99999999'],
+        ]);
+        $items = array_map(fn ($i) => [
+            'product_id' => (int) $i['product_id'], 'quantity' => (int) $i['quantity'],
+            'expected_price_minor' => isset($i['expected_price_minor']) ? (int) $i['expected_price_minor'] : null,
+        ], $data['items']);
+        usort($items, fn ($a, $b) => $a['product_id'] <=> $b['product_id']);
+        $quote = $this->snapshot($customer, $items, false);
+        $token = null;
+        if ($quote['ready']) {
+            $token = Crypt::encryptString(json_encode([
+                'purpose' => 'storefront-checkout-v1', 'customer' => (int) $customer->id,
+                'expires' => now()->addMinutes(10)->timestamp, 'items' => $items, 'digest' => $this->digest($quote),
+            ], JSON_THROW_ON_ERROR));
+        }
+
+        return response()->json($quote + ['quote_token' => $token]);
+    }
+
+    public function place(Request $request): JsonResponse
+    {
+        $customer = $this->customer($request);
+        $data = $request->validate([
+            'attempt_id' => ['required', 'uuid'],
+            'quote_token' => ['required', 'string', 'max:24000'],
+        ]);
+        $attempt = strtolower($data['attempt_id']);
+        $requestHash = hash('sha256', $data['quote_token']);
+
+        return DB::transaction(function () use ($customer, $data, $attempt, $requestHash): JsonResponse {
+            // Same account + key serializes placement; a matching committed retry is
+            // resolved before checking prices, publication or quote expiration.
+            $locked = DB::table('store_customers')->where('id', $customer->id)->lockForUpdate()->first();
+            abort_unless($locked, 401);
+            $existing = $this->owned($customer)->where('attempt_id', $attempt)->first();
+            if ($existing) {
+                abort_unless(hash_equals($existing->request_hash, $requestHash), 409, 'This checkout attempt already has different terms.');
+                StorefrontOrders::expire($existing->id);
+
+                return response()->json(['order' => StorefrontOrders::project($this->owned($customer)->where('id', $existing->id)->first())]);
+            }
+            try {
+                $signed = json_decode(Crypt::decryptString($data['quote_token']), true, flags: JSON_THROW_ON_ERROR);
+            } catch (DecryptException|\JsonException) {
+                $this->stale();
+            }
+            if (($signed['purpose'] ?? null) !== 'storefront-checkout-v1' ||
+                ($signed['customer'] ?? null) !== (int) $customer->id ||
+                ($signed['expires'] ?? 0) <= now()->timestamp) {
+                $this->stale();
+            }
+
+            $quote = $this->snapshot($locked, $signed['items'], true);
+            if (! $quote['ready'] || ! hash_equals($signed['digest'], $this->digest($quote))) {
+                $this->stale();
+            }
+            $id = (string) Str::uuid();
+            $holds = [];
+            foreach ($quote['lines'] as $line) {
+                $holds[$line['product_id']] = $line['quantity'] * 1000;
+            }
+            PosOnlineStock::reserve($id, $holds);
+            DB::table('store_orders')->insert([
+                'id' => $id, 'customer_id' => $customer->id, 'attempt_id' => $attempt, 'request_hash' => $requestHash,
+                'status' => 'pending', 'address' => json_encode($quote['address'], JSON_THROW_ON_ERROR),
+                'lines' => json_encode($quote['lines'], JSON_THROW_ON_ERROR), 'subtotal_minor' => $quote['subtotal_minor'],
+                'delivery_fee_minor' => $quote['delivery_fee_minor'], 'total_minor' => $quote['total_minor'],
+                'expires_at' => now()->addMinutes(config('storefront.hold_minutes')), 'created_at' => now(), 'updated_at' => now(),
+            ]);
+
+            return response()->json(['order' => StorefrontOrders::project($this->owned($customer)->where('id', $id)->first())], 201);
+        }, 3);
+    }
+
+    public function index(Request $request): JsonResponse
+    {
+        $customer = $this->customer($request);
+        $data = $request->validate(['page' => ['sometimes', 'integer', 'min:1', 'max:1000']]);
+        $page = $this->owned($customer)->orderByDesc('created_at')->orderByDesc('id')
+            ->simplePaginate(20, page: (int) ($data['page'] ?? 1));
+
+        return response()->json(['orders' => array_map(fn ($order) => $this->projectCurrent($order), $page->items()), 'has_more' => $page->hasMorePages()]);
+    }
+
+    public function recover(Request $request, string $attempt): JsonResponse
+    {
+        $customer = $this->customer($request);
+        $order = $this->owned($customer)->where('attempt_id', strtolower($attempt))->first();
+
+        return response()->json(['order' => $order ? $this->projectCurrent($order) : null]);
+    }
+
+    public function show(Request $request, string $order): JsonResponse
+    {
+        $customer = $this->customer($request);
+        $record = $this->owned($customer)->where('id', strtolower($order))->first();
+        abort_unless($record, 404);
+
+        return response()->json(['order' => $this->projectCurrent($record)]);
+    }
+
+    private function snapshot(object $customer, array $items, bool $lock): array
+    {
+        $address = StoreCustomerSession::profile($customer)['address'];
+        // Normalize MySQL JSON key ordering before signing, even when the saved
+        // address was written between review and placement.
+        if (is_array($address)) {
+            ksort($address);
+        }
+        if (! $address || ($address['city'] ?? null) !== trim(config('storefront.delivery_city'))) {
+            throw ValidationException::withMessages(['address' => 'Save a delivery address in the supported city first.']);
+        }
+        $query = PosProduct::query()->with('unit')->whereIn('id', array_column($items, 'product_id'))->orderBy('id');
+        $products = ($lock ? $query->lockForUpdate() : $query)->get()->keyBy('id');
+        $lines = $issues = $changes = [];
+        foreach ($items as $item) {
+            $id = $item['product_id'];
+            $qty = $item['quantity'];
+            $p = $products->get($id);
+            if (! $p || ! $p->isOnlineSellableUnit()) {
+                $issues[] = ['product_id' => $id, 'reason' => 'unavailable'];
+                continue;
+            }
+            if ($p->sellableStockMilli() < $qty * 1000) {
+                $issues[] = ['product_id' => $id, 'name' => $p->name, 'reason' => 'insufficient_stock'];
+                continue;
+            }
+            if ($item['expected_price_minor'] !== null && $item['expected_price_minor'] !== $p->price_minor) {
+                $changes[] = ['product_id' => $id, 'name' => $p->name, 'old_minor' => $item['expected_price_minor'], 'new_minor' => $p->price_minor];
+            }
+            $lines[] = ['product_id' => $id, 'name' => $p->name, 'quantity' => $qty,
+                'unit_price_minor' => $p->price_minor, 'line_total_minor' => $qty * $p->price_minor];
+        }
+        $subtotal = array_sum(array_column($lines, 'line_total_minor'));
+        $fee = $lines ? (int) config('storefront.delivery_fee_minor') : 0;
+
+        return ['lines' => $lines, 'issues' => $issues, 'changes' => $changes, 'ready' => ! $issues && (bool) $lines,
+            'address' => $address, 'subtotal_minor' => $subtotal, 'delivery_fee_minor' => $fee, 'total_minor' => $subtotal + $fee];
+    }
+
+    private function digest(array $quote): string
+    {
+        return hash('sha256', json_encode([$quote['lines'], $quote['address'], $quote['total_minor']], JSON_THROW_ON_ERROR));
+    }
+
+    private function projectCurrent(object $order): array
+    {
+        if ($order->status === 'pending' && $order->expires_at <= now()->toDateTimeString()) {
+            // Reads stay read-only; the scheduler releases the corresponding hold.
+            $order->status = 'expired';
+        }
+
+        return StorefrontOrders::project($order);
+    }
+
+    private function owned(object $customer)
+    {
+        return DB::table('store_orders')->where('customer_id', $customer->id);
+    }
+
+    private function customer(Request $request): object
+    {
+        $customer = StoreCustomerSession::customer($request);
+        abort_unless($customer, 401);
+
+        return $customer;
+    }
+
+    private function stale(): never
+    {
+        abort(409, 'Checkout details changed or the quote expired. Review an updated total before placing your order.');
+    }
+}

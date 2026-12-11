@@ -192,3 +192,17 @@ balances. Run the matching backend migration before changing the switch.
 Run `php artisan migrate` to add the storefront tables (no reseed). In POS Products, edit an active product with a whole-piece or fixed-pack unit, enable **Publish online**, and save. Existing products are hidden by default. The public `GET /api/store/catalog` route uses the POS Sale Price and exposes only published product details, a stock-available flag and an optional re-encoded thumbnail. Enable PHP GD for photos. POS access and its private catalog routes are unchanged. To test online, set `NUXT_STOREFRONT_DEMO=false` and `NUXT_POS_API_BASE=http://127.0.0.1:8000` in POS-Store.
 
 The register uses sellable stock (physical minus reserved); stock movement history continues to record physical quantities. Internal reservation/release operations acquire the same product row locks as stock movements and never create sales or drawer transactions. No public order, reservation or checkout write route is enabled. Do not use the reservation service from an external integration until an order lifecycle can release holds on cancel/expiry and turn them into physical movements at dispatch.
+
+### Customer account and COD rehearsal
+
+The checkout milestone is intentionally **local/test only**, disabled by default even though the browse catalog still works. Pull both repos, then run `php artisan migrate` against a disposable database. Do not reseed your existing POS database. Add these to the Laravel test instance's `.env`, clear any config cache with `php artisan config:clear`, and restart Laravel:
+
+```dotenv
+STORE_CHECKOUT_ENABLED=true
+STORE_DELIVERY_CITY="Test City"
+STORE_DELIVERY_FEE_MINOR=5000
+```
+
+Use `APP_ENV=local` or `testing`; production cannot enable these routes. The fixture delivery fee above is Rs. 50 and is not a live rate. Start `php artisan schedule:work` in a separate terminal during the rehearsal. It runs `storefront:expire` every five minutes to release unconfirmed reservations that are over one hour old. That command can also be run manually. Running it before the due time leaves valid orders alone.
+
+Customer accounts and sessions are separate from staff and Khata. COD places a pending online order and a single reservation on POS stock. It makes no walk-in sale, stock deduction or cash drawer entry. Place-order retries use the same attempt ID. Packing, confirmation, dispatch, cancellations, settlement, verified email and password recovery are not enabled in this phase. Do not use real customer PII in the rehearsal or deploy this mode publicly.
