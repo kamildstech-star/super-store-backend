@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\PosProduct;
 use App\Services\PosOnlineStock;
 use App\Services\StoreCustomerSession;
+use App\Services\StorefrontDelivery;
 use App\Services\StorefrontOrders;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\JsonResponse;
@@ -35,7 +36,7 @@ class StorefrontCheckoutController extends Controller
         $token = null;
         if ($quote['ready']) {
             $token = Crypt::encryptString(json_encode([
-                'purpose' => 'storefront-checkout-v1', 'customer' => (int) $customer->id,
+                'purpose' => 'storefront-checkout-v2', 'customer' => (int) $customer->id,
                 'expires' => now()->addMinutes(10)->timestamp, 'items' => $items, 'digest' => $this->digest($quote),
             ], JSON_THROW_ON_ERROR));
         }
@@ -70,7 +71,7 @@ class StorefrontCheckoutController extends Controller
             } catch (DecryptException|\JsonException) {
                 $this->stale();
             }
-            if (($signed['purpose'] ?? null) !== 'storefront-checkout-v1' ||
+            if (($signed['purpose'] ?? null) !== 'storefront-checkout-v2' ||
                 ($signed['customer'] ?? null) !== (int) $customer->id ||
                 ($signed['expires'] ?? 0) <= now()->timestamp) {
                 $this->stale();
@@ -127,15 +128,18 @@ class StorefrontCheckoutController extends Controller
 
     private function snapshot(object $customer, array $items, bool $lock): array
     {
+        StorefrontDelivery::requireAccepting($lock);
         $address = StoreCustomerSession::profile($customer)['address'];
-        // Normalize MySQL JSON key ordering before signing, even when the saved
-        // address was written between review and placement.
-        if (is_array($address)) {
-            ksort($address);
+        $zone = StorefrontDelivery::activeZone((int) ($address['zone_id'] ?? 0), $lock);
+        if (! $address || ! $zone) {
+            if ($lock) {
+                $this->stale();
+            }
+            throw ValidationException::withMessages(['address' => 'Select an available delivery area before reviewing your order.']);
         }
-        if (! $address || ($address['city'] ?? null) !== trim(config('storefront.delivery_city'))) {
-            throw ValidationException::withMessages(['address' => 'Save a delivery address in the supported city first.']);
-        }
+        // Snapshot canonical terms and normalize MySQL JSON key order before signing.
+        $address = array_replace($address, StorefrontDelivery::addressTerms($zone));
+        ksort($address);
         $query = PosProduct::query()->with('unit')->whereIn('id', array_column($items, 'product_id'))->orderBy('id');
         $products = ($lock ? $query->lockForUpdate() : $query)->get()->keyBy('id');
         $lines = $issues = $changes = [];
@@ -158,7 +162,7 @@ class StorefrontCheckoutController extends Controller
                 'unit_price_minor' => $p->price_minor, 'line_total_minor' => $qty * $p->price_minor];
         }
         $subtotal = array_sum(array_column($lines, 'line_total_minor'));
-        $fee = $lines ? (int) config('storefront.delivery_fee_minor') : 0;
+        $fee = $lines ? (int) $zone->fee_minor : 0;
 
         return ['lines' => $lines, 'issues' => $issues, 'changes' => $changes, 'ready' => ! $issues && (bool) $lines,
             'address' => $address, 'subtotal_minor' => $subtotal, 'delivery_fee_minor' => $fee, 'total_minor' => $subtotal + $fee];
@@ -166,7 +170,7 @@ class StorefrontCheckoutController extends Controller
 
     private function digest(array $quote): string
     {
-        return hash('sha256', json_encode([$quote['lines'], $quote['address'], $quote['total_minor']], JSON_THROW_ON_ERROR));
+        return hash('sha256', json_encode([$quote['lines'], $quote['address'], $quote['delivery_fee_minor'], $quote['total_minor']], JSON_THROW_ON_ERROR));
     }
 
     private function projectCurrent(object $order): array

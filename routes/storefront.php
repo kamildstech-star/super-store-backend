@@ -3,6 +3,7 @@
 use App\Http\Controllers\StorefrontCatalogController;
 use App\Http\Controllers\StoreCustomerPasswordResetController;
 use App\Services\StoreCustomerPasswordReset;
+use App\Services\StorefrontDelivery;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('api/store')->group(function (): void {
@@ -14,7 +15,7 @@ Route::prefix('api/store')->group(function (): void {
 
 Route::prefix('api/store')->group(function (): void {
     Route::get('checkout/status', fn () => response()->json([
-        'enabled' => \App\Http\Middleware\StorefrontPreviewOnly::enabled(),
+        ...StorefrontDelivery::publicStatus(),
         'password_reset_enabled' => StoreCustomerPasswordReset::enabled(),
     ])->header('Cache-Control', 'no-store'))->middleware('throttle:120,1,store-checkout-status');
 

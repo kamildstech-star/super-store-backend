@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\StoreCustomerSession;
+use App\Services\StorefrontDelivery;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -16,8 +17,7 @@ class StorefrontAccountController extends Controller
     {
         $customer = StoreCustomerSession::customer($request);
 
-        return response()->json(['customer' => $customer ? StoreCustomerSession::profile($customer) : null,
-            'delivery_city' => trim(config('storefront.delivery_city'))]);
+        return response()->json(['customer' => $customer ? StoreCustomerSession::profile($customer) : null]);
     }
 
     public function register(Request $request): JsonResponse
@@ -73,13 +73,13 @@ class StorefrontAccountController extends Controller
                 }
             }],
             'address_line' => ['required', 'string', 'max:250'],
-            'city' => ['required', 'string', 'max:80'],
+            'zone_id' => ['required', 'integer', 'min:1'],
         ]);
-        $city = trim(config('storefront.delivery_city'));
-        if (mb_strtolower($data['city']) !== mb_strtolower($city)) {
-            throw ValidationException::withMessages(['city' => "Delivery is available only in {$city} for this preview."]);
+        $zone = StorefrontDelivery::activeZone((int) $data['zone_id']);
+        if (! $zone) {
+            throw ValidationException::withMessages(['zone_id' => 'That delivery area is not available. Choose an active area.']);
         }
-        $data['city'] = $city;
+        $data = array_replace($data, StorefrontDelivery::addressTerms($zone));
         DB::table('store_customers')->where('id', $customer->id)->update([
             'address' => json_encode($data, JSON_THROW_ON_ERROR), 'updated_at' => now(),
         ]);

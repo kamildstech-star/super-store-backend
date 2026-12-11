@@ -11,12 +11,7 @@ final class StorefrontPreviewOnly
     public static function enabled(): bool
     {
         return app()->environment(['local', 'testing'])
-            && config('storefront.checkout_enabled') === true
-            && is_string(config('storefront.delivery_city'))
-            && trim(config('storefront.delivery_city')) !== ''
-            && filter_var(config('storefront.delivery_fee_minor'), FILTER_VALIDATE_INT, [
-                'options' => ['min_range' => 0, 'max_range' => 9999999],
-            ]) !== false;
+            && config('storefront.checkout_enabled') === true;
     }
 
     public function handle(Request $request, Closure $next): Response

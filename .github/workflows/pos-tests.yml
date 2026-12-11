@@ -2,7 +2,7 @@ name: POS backend tests
 
 on:
   push:
-    branches: [main, feature/udhar-khata, feature/khata-switch, feature/storefront-catalog, feature/storefront-cod, feature/storefront-fulfillment, feature/storefront-resolution, feature/storefront-password-reset, 'fix/storefront-reset-mariadb*']
+    branches: [main, feature/udhar-khata, feature/khata-switch, feature/storefront-catalog, feature/storefront-cod, feature/storefront-fulfillment, feature/storefront-resolution, feature/storefront-password-reset, 'fix/storefront-reset-mariadb*', feature/storefront-delivery-zones]
   pull_request:
     branches: [main]
 
@@ -109,4 +109,4 @@ jobs:
       - name: Apply migrations and run password reset tests
         run: |
           export APP_KEY="base64:$(php -r 'echo base64_encode(random_bytes(32));')"
-          vendor/bin/phpunit --filter test_storefront_password_reset
+          vendor/bin/phpunit --filter 'test_storefront_(password_reset|delivery)'

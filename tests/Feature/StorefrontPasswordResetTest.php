@@ -35,8 +35,7 @@ final class StorefrontPasswordResetTest extends TestCase
     private function enable(): void
     {
         config([
-            'storefront.checkout_enabled' => true, 'storefront.delivery_city' => 'Test City',
-            'storefront.delivery_fee_minor' => 5000, 'storefront.password_reset_enabled' => true,
+            'storefront.checkout_enabled' => true, 'storefront.password_reset_enabled' => true,
             'storefront.password_reset_origin' => 'http://localhost:3000',
         ]);
         Mail::fake();

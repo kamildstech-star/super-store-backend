@@ -25,7 +25,12 @@ class StorefrontCodTest extends TestCase
 
     private function enable(): void
     {
-        config(['storefront.checkout_enabled' => true, 'storefront.delivery_city' => 'Test City', 'storefront.delivery_fee_minor' => 5000]);
+        config(['storefront.checkout_enabled' => true]);
+        DB::table('store_delivery_zones')->insert([
+            'id' => 1, 'city' => 'Test City', 'area' => 'Fixture Area', 'name_key' => hash('sha256', 'fixture'),
+            'fee_minor' => 5000, 'estimate' => '1 to 2 days', 'active' => true,
+        ]);
+        DB::table('store_checkout_settings')->where('id', 1)->update(['accepting_orders' => true]);
     }
 
     private function shop(string $name = 'shopper'): string
@@ -33,7 +38,7 @@ class StorefrontCodTest extends TestCase
         $data = ['name' => ucfirst($name), 'email' => $name.'@example.test', 'password' => 'fixture-pass-1234'];
         $token = $this->postJson('/api/store/customer/register', $data)->assertCreated()->json('token');
         $this->withToken($token)->putJson('/api/store/customer/address', [
-            'recipient' => ucfirst($name), 'phone' => '03000000000', 'address_line' => 'Fixture Lane 12', 'city' => 'Test City',
+            'recipient' => ucfirst($name), 'phone' => '03000000000', 'address_line' => 'Fixture Lane 12', 'zone_id' => 1,
         ])->assertOk();
         $this->flushHeaders();
 
@@ -151,7 +156,7 @@ class StorefrontCodTest extends TestCase
         $this->getJson($path)->assertUnauthorized();
         $this->postJson($path.'/status', ['status' => 'confirmed'])->assertUnauthorized();
         $this->putJson('/api/store/customer/address', [
-            'recipient' => 'Different recipient', 'phone' => '03000000000', 'address_line' => 'New address', 'city' => 'Test City',
+            'recipient' => 'Different recipient', 'phone' => '03000000000', 'address_line' => 'New address', 'zone_id' => 1,
         ])->assertOk();
         $this->flushHeaders();
         $staff = User::create(['name' => 'Manager', 'email' => 'fulfillment@example.test', 'password' => 'staff-only-secret']);
@@ -295,5 +300,87 @@ class StorefrontCodTest extends TestCase
         $this->assertDatabaseCount('pos_cash_movements', 0);
         $this->assertDatabaseCount('pos_orders', 0);
         $this->assertDatabaseCount('store_order_resolutions', 3);
+    }
+
+    public function test_storefront_delivery_settings_are_staff_only_versioned_and_default_paused(): void
+    {
+        config(['storefront.checkout_enabled' => true]);
+        $path = '/api/pos/online-checkout';
+        $make = ['city' => 'Test City', 'area' => 'Example East', 'fee_minor' => 12550, 'estimate' => '1 to 2 days', 'active' => true];
+        $this->getJson('/api/store/checkout/status')->assertOk()->assertJsonPath('enabled', true)
+            ->assertJsonPath('accepting_orders', false)->assertJsonCount(0, 'delivery_zones');
+        $this->postJson($path.'/zones', $make + ['revision' => 1])->assertUnauthorized();
+        $staff = User::create(['name' => 'Test Manager', 'email' => 'zones@example.test', 'password' => 'fixture-staff-secret']);
+        $this->actingAs($staff)->putJson($path.'/settings', ['revision' => 1, 'accepting_orders' => true])->assertUnprocessable();
+        $zone = $this->postJson($path.'/zones', $make + ['revision' => 1])->assertOk()->assertJsonPath('revision', 2)->json('zones.0.id');
+        $this->postJson($path.'/zones', $make + ['revision' => 2])->assertUnprocessable();
+        $this->putJson($path.'/settings', ['revision' => 1, 'accepting_orders' => true])->assertConflict();
+        $this->putJson($path.'/settings', ['revision' => 2, 'accepting_orders' => true])->assertOk()->assertJsonPath('accepting_orders', true);
+        $this->getJson('/api/store/checkout/status')->assertJsonPath('delivery_zones.0.fee_minor', 12550)->assertJsonPath('delivery_zones.0.id', $zone);
+        $this->putJson($path.'/zones/'.$zone, array_replace($make, ['revision' => 3, 'active' => false]))
+            ->assertOk()->assertJsonPath('accepting_orders', false);
+        $this->getJson('/api/store/checkout/status')->assertJsonCount(0, 'delivery_zones')->assertJsonPath('accepting_orders', false);
+        $this->app->instance('env', 'production');
+        $this->getJson('/api/store/checkout/status')->assertJsonPath('enabled', false);
+    }
+
+    public function test_storefront_delivery_zone_reprices_before_stock_and_pause_preserves_original_order(): void
+    {
+        $this->enable();
+        $p = $this->item();
+        $p->forceFill(['stock_milli' => 2000])->save();
+        $token = $this->shop();
+        $this->withToken($token)->putJson('/api/store/customer/address', [
+            'recipient' => 'Buyer', 'phone' => '03000000000', 'address_line' => '12 Fixture Lane', 'zone_id' => 1000,
+        ])->assertUnprocessable()->assertJsonValidationErrors('zone_id');
+        $quote = $this->quote($token, $p);
+        $old = ['attempt_id' => (string) Str::uuid(), 'quote_token' => $quote['quote_token']];
+        $staff = User::create(['name' => 'Test Manager', 'email' => 'pause@example.test', 'password' => 'fixture-staff-secret']);
+        $settings = '/api/pos/online-checkout/settings';
+        $store = '/api/store/orders';
+        $this->actingAs($staff)->putJson('/api/pos/online-checkout/zones/1', [
+            'revision' => 1, 'city' => 'Test City', 'area' => 'Fixture Area', 'fee_minor' => 15000,
+            'estimate' => 'Next day', 'active' => true,
+        ])->assertOk();
+        $this->postJson($store, $old)->assertConflict();
+        $this->assertDatabaseCount('store_orders', 0);
+        $this->assertDatabaseCount('pos_online_stock_holds', 0);
+        $quote = $this->quote($token, $p);
+        $this->assertSame(15000, $quote['delivery_fee_minor']);
+        $this->assertSame('Next day', $quote['address']['delivery_estimate']);
+        $body = ['attempt_id' => (string) Str::uuid(), 'quote_token' => $quote['quote_token']];
+        $id = $this->postJson($store, $body)->assertCreated()->json('order.reference');
+        $fresh = $this->quote($token, $p);
+        $this->putJson($settings, ['revision' => 2, 'accepting_orders' => false])->assertOk();
+        $this->getJson('/api/store/checkout/status')->assertJsonPath('enabled', true)->assertJsonPath('accepting_orders', false);
+        $this->getJson('/api/store/customer/session')->assertJsonPath('customer.name', 'Shopper');
+        $this->postJson($store, $body)->assertOk()->assertJsonPath('order.reference', $id)->assertJsonPath('order.delivery_fee_minor', 15000);
+        $this->getJson($store.'/attempts/'.$body['attempt_id'])->assertJsonPath('order.reference', $id);
+        $this->postJson($store, ['attempt_id' => (string) Str::uuid(), 'quote_token' => $fresh['quote_token']])->assertConflict();
+        $this->postJson('/api/store/checkout/quote', ['items' => [
+            ['product_id' => $p->id, 'quantity' => 1, 'expected_price_minor' => 24000],
+        ]])->assertConflict();
+        $this->assertDatabaseCount('pos_online_stock_holds', 1);
+        $this->getJson($store)->assertJsonCount(1, 'orders');
+        $this->postJson('/api/pos/online-orders/'.$id.'/status', ['status' => 'confirmed'])->assertOk();
+        $this->postJson('/api/pos/online-orders/'.$id.'/status', ['status' => 'packed'])->assertOk();
+        $this->postJson('/api/pos/online-orders/'.$id.'/status', ['status' => 'dispatched'])->assertOk();
+        $this->assertDatabaseHas('pos_products', ['id' => $p->id, 'stock_milli' => 1000, 'reserved_milli' => 0]);
+    }
+
+    public function test_storefront_delivery_disabled_area_cannot_create_a_hold_and_saved_quote_terms_do_not_mutate(): void
+    {
+        $this->enable();
+        $p = $this->item();
+        $p->forceFill(['stock_milli' => 2000])->save();
+        $token = $this->shop();
+        $quote = $this->quote($token, $p);
+        $body = ['attempt_id' => (string) Str::uuid(), 'quote_token' => $quote['quote_token']];
+        $id = $this->postJson('/api/store/orders', $body)->assertCreated()->json('order.reference');
+        $next = $this->quote($token, $p);
+        DB::table('store_delivery_zones')->where('id', 1)->update(['active' => false, 'fee_minor' => 999, 'area' => 'Renamed']);
+        $this->postJson('/api/store/orders', ['attempt_id' => (string) Str::uuid(), 'quote_token' => $next['quote_token']])->assertConflict();
+        $this->getJson('/api/store/orders/'.$id)->assertJsonPath('order.address.area', 'Fixture Area')->assertJsonPath('order.delivery_fee_minor', 5000);
+        $this->assertDatabaseCount('pos_online_stock_holds', 1);
     }
 }
