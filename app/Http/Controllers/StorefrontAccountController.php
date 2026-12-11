@@ -40,14 +40,17 @@ class StorefrontAccountController extends Controller
     public function login(Request $request): JsonResponse
     {
         $data = $this->credentials($request, false);
-        $customer = DB::table('store_customers')->where('email', $data['email'])->first();
-        $valid = Hash::check($data['password'], $customer?->password ?? '$2y$12$0MN8UtbBRcYeG97hDs2mZeobxPmynCoWXVX5.UE6BT78D.kJ6bcJq');
-        if (! $customer || ! $valid) {
-            throw ValidationException::withMessages(['email' => 'Email or password is incorrect.']);
-        }
-        StoreCustomerSession::revoke($request);
+        // Serialize issuing a new session with any concurrent password reset.
+        return DB::transaction(function () use ($request, $data): JsonResponse {
+            $customer = DB::table('store_customers')->where('email', $data['email'])->lockForUpdate()->first();
+            $valid = Hash::check($data['password'], $customer?->password ?? '$2y$12$0MN8UtbBRcYeG97hDs2mZeobxPmynCoWXVX5.UE6BT78D.kJ6bcJq');
+            if (! $customer || ! $valid) {
+                throw ValidationException::withMessages(['email' => 'Email or password is incorrect.']);
+            }
+            StoreCustomerSession::revoke($request);
 
-        return $this->signedIn($customer);
+            return $this->signedIn($customer);
+        }, 3);
     }
 
     public function logout(Request $request): JsonResponse

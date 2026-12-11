@@ -40,6 +40,9 @@ Artisan::command('storefront:expire', function (): int {
     $expire = function (): void {
         $count = \App\Services\StorefrontOrders::expire();
         \Illuminate\Support\Facades\DB::table('store_customer_sessions')->where('expires_at', '<=', now())->delete();
+        if (\Illuminate\Support\Facades\Schema::hasTable('store_customer_password_resets')) {
+            \Illuminate\Support\Facades\DB::table('store_customer_password_resets')->where('expires_at', '<=', now())->delete();
+        }
         $this->info("Expired {$count} pending online orders.");
     };
     if (! \Illuminate\Support\Facades\Schema::hasTable('store_orders')) {

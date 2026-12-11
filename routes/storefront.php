@@ -1,6 +1,8 @@
 <?php
 
 use App\Http\Controllers\StorefrontCatalogController;
+use App\Http\Controllers\StoreCustomerPasswordResetController;
+use App\Services\StoreCustomerPasswordReset;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('api/store')->group(function (): void {
@@ -13,12 +15,15 @@ Route::prefix('api/store')->group(function (): void {
 Route::prefix('api/store')->group(function (): void {
     Route::get('checkout/status', fn () => response()->json([
         'enabled' => \App\Http\Middleware\StorefrontPreviewOnly::enabled(),
+        'password_reset_enabled' => StoreCustomerPasswordReset::enabled(),
     ])->header('Cache-Control', 'no-store'))->middleware('throttle:120,1,store-checkout-status');
 
     Route::middleware([\App\Http\Middleware\StorefrontPreviewOnly::class, \App\Http\Middleware\GuardPosBackupWrites::class])->group(function (): void {
         Route::get('customer/session', [\App\Http\Controllers\StorefrontAccountController::class, 'session'])->middleware('throttle:120,1,store-account-reads');
         Route::post('customer/register', [\App\Http\Controllers\StorefrontAccountController::class, 'register'])->middleware('throttle:10,1,store-register');
         Route::post('customer/login', [\App\Http\Controllers\StorefrontAccountController::class, 'login'])->middleware('throttle:15,1,store-login');
+        Route::post('customer/forgot-password', [StoreCustomerPasswordResetController::class, 'requestLink'])->middleware('throttle:12,1,store-password-mail');
+        Route::post('customer/reset-password', [StoreCustomerPasswordResetController::class, 'reset'])->middleware('throttle:20,1,store-password-reset');
         Route::post('customer/logout', [\App\Http\Controllers\StorefrontAccountController::class, 'logout'])->middleware('throttle:60,1,store-account-writes');
         Route::put('customer/address', [\App\Http\Controllers\StorefrontAccountController::class, 'address'])->middleware('throttle:60,1,store-account-writes');
         Route::post('checkout/quote', [\App\Http\Controllers\StorefrontCheckoutController::class, 'quote'])->middleware('throttle:60,1,store-checkout-quote');
