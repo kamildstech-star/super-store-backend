@@ -14,8 +14,11 @@ final class PosOnlineCodCloseController extends Controller
     {
         $range = $request->validate([
             'from' => ['required', 'date_format:Y-m-d'],
-            'to' => ['required', 'date_format:Y-m-d', 'after_or_equal:from'],
+            'to' => ['required', 'date_format:Y-m-d'],
         ]);
+        if ($range['to'] < $range['from']) {
+            throw ValidationException::withMessages(['to' => 'The end date cannot be before the start date.']);
+        }
         $start = Carbon::parse($range['from'], 'Asia/Karachi')->startOfDay();
         $end = Carbon::parse($range['to'], 'Asia/Karachi')->startOfDay()->addDay();
         if ($start->diffInDays($end) > 366) {

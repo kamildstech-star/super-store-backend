@@ -356,6 +356,10 @@ class StorefrontCodTest extends TestCase
             $this->postJson($path.'/resolutions/refund', $refund)->assertOk();
             $this->postJson($path.'/resolutions/refund', array_replace($refund, ['refund_minor' => 20000, 'reference' => 'REPAY-2']))->assertUnprocessable();
         });
+        $this->getJson('/api/pos/online-orders/cod-close?from=2026-12-18&to=2026-12-17')
+            ->assertUnprocessable()->assertJsonValidationErrors('to');
+        $this->getJson('/api/pos/online-orders/cod-close?to=2026-12-17')
+            ->assertUnprocessable()->assertJsonValidationErrors('from');
         $this->getJson($report)->assertOk()->assertJsonPath('opening_due_minor', 29000)
             ->assertJsonPath('closing_due_minor', 0)->assertJsonPath('totals.collected_minor', 0)
             ->assertJsonPath('totals.received_minor', 28000)->assertJsonPath('totals.fee_minor', 800)
