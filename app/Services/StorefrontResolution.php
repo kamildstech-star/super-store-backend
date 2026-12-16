@@ -28,7 +28,7 @@ final class StorefrontResolution
     {
         $received = $restocked = [];
         $collected = null;
-        $payout = $fees = $tax = 0;
+        $payout = $fees = $tax = $refunded = 0;
         foreach ($records as $event) {
             $body = $event['payload'];
             if ($event['kind'] === 'return') {
@@ -39,6 +39,8 @@ final class StorefrontResolution
                 }
             } elseif ($event['kind'] === 'collection') {
                 $collected = $body['collected_minor'];
+            } elseif ($event['kind'] === 'refund') {
+                $refunded += $body['refund_minor'];
             } elseif ($event['kind'] === 'settlement') {
                 $payout += $body['cash_minor'];
                 $fees += $body['fee_minor'];
@@ -62,6 +64,7 @@ final class StorefrontResolution
             'cod' => $order->status === 'delivered' ? [
                 'collected_minor' => $collected,
                 'order_short_minor' => $collected === null ? null : (int) $order->total_minor - $collected,
+                'refunded_minor' => $refunded, 'refund_remaining_minor' => max(0, ($collected ?? 0) - $refunded),
                 'received_minor' => $payout, 'fee_minor' => $fees, 'tax_minor' => $tax,
                 'due_minor' => $collected === null ? null : $collected - $payout - $fees - $tax,
             ] : null,
@@ -80,6 +83,8 @@ final class StorefrontResolution
             usort($payload['lines'], static fn (array $a, array $b): int => $a['product_id'] <=> $b['product_id']);
         } elseif ($kind === 'collection') {
             $payload['collected_minor'] = (int) $data['collected_minor'];
+        } elseif ($kind === 'refund') {
+            $payload['refund_minor'] = (int) $data['refund_minor'];
         } else {
             $payload += ['cash_minor' => (int) $data['cash_minor'], 'fee_minor' => (int) $data['fee_minor'], 'tax_minor' => (int) $data['tax_minor']];
         }
@@ -122,6 +127,10 @@ final class StorefrontResolution
                 }
                 if ($amount < $order->total_minor && ! $payload['note']) {
                     self::invalid('note', 'Explain why the courier collected less than the order total.');
+                }
+            } elseif ($kind === 'refund') {
+                if ($cod['collected_minor'] === null || $payload['refund_minor'] > $cod['refund_remaining_minor']) {
+                    self::invalid('refund_minor', 'Refunds must not exceed the collected COD still refundable.');
                 }
             } else {
                 abort_if($cod['collected_minor'] === null, 409, 'Record what the courier actually collected first.');

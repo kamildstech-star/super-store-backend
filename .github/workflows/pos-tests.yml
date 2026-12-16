@@ -2,7 +2,7 @@ name: POS backend tests
 
 on:
   push:
-    branches: [main, feature/udhar-khata, feature/khata-switch, feature/storefront-catalog, feature/storefront-cod, feature/storefront-fulfillment, feature/storefront-resolution, feature/storefront-password-reset, 'fix/storefront-reset-mariadb*', feature/storefront-delivery-zones]
+    branches: [main, feature/udhar-khata, feature/khata-switch, feature/storefront-catalog, feature/storefront-cod, feature/storefront-fulfillment, feature/storefront-resolution, feature/storefront-password-reset, 'fix/storefront-reset-mariadb*', feature/storefront-delivery-zones, feature/storefront-checkout-close]
   pull_request:
     branches: [main]
 

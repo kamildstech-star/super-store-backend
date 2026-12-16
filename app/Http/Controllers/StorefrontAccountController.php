@@ -85,7 +85,8 @@ class StorefrontAccountController extends Controller
         ]);
         $customer->address = json_encode($data, JSON_THROW_ON_ERROR);
 
-        return response()->json(['customer' => StoreCustomerSession::profile($customer)]);
+        return response()->json(['customer' => StoreCustomerSession::profile($customer),
+            'address_revision' => StoreCustomerSession::addressRevision($data)]);
     }
 
     private function credentials(Request $request, bool $register): array

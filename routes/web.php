@@ -88,10 +88,11 @@ Route::prefix('api/pos')->group(function (): void {
         Route::put('/online-checkout/settings', [PosStorefrontDeliveryController::class, 'settings']);
         Route::post('/online-checkout/zones', [PosStorefrontDeliveryController::class, 'zone']);
         Route::put('/online-checkout/zones/{zone}', [PosStorefrontDeliveryController::class, 'zone'])->whereNumber('zone');
+        Route::get('/online-orders/cod-close', \App\Http\Controllers\PosOnlineCodCloseController::class);
         Route::get('/online-orders', [PosOnlineOrderController::class, 'index']);
         Route::get('/online-orders/{order}', [PosOnlineOrderController::class, 'show'])->whereUuid('order');
         Route::post('/online-orders/{order}/status', [PosOnlineOrderController::class, 'update'])->whereUuid('order');
-        Route::post('/online-orders/{order}/resolutions/{kind}', [PosOnlineOrderController::class, 'resolve'])->whereUuid('order')->whereIn('kind', ['return', 'collection', 'settlement']);
+        Route::post('/online-orders/{order}/resolutions/{kind}', [PosOnlineOrderController::class, 'resolve'])->whereUuid('order')->whereIn('kind', ['return', 'collection', 'settlement', 'refund']);
         Route::get('/orders', [PosOrderController::class, 'index']);
         Route::post('/orders', [PosOrderController::class, 'store']);
         Route::put('/orders/{order}', [PosOrderController::class, 'update'])->whereNumber('order');

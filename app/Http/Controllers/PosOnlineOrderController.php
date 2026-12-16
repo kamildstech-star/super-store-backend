@@ -53,10 +53,15 @@ final class PosOnlineOrderController extends Controller
     {
         $data = $request->validate([
             'status' => ['required', Rule::in(['confirmed', 'packed', 'dispatched', 'delivered', 'cancelled', 'failed_delivery'])],
+            'tracking_verified' => ['prohibited_unless:status,dispatched', 'sometimes', 'boolean'],
             'courier' => ['prohibited_unless:status,dispatched', 'nullable', 'string', 'max:120'],
             'tracking_reference' => ['prohibited_unless:status,dispatched', 'nullable', 'string', 'max:120'],
             'reason' => ['required_if:status,cancelled,failed_delivery', 'prohibited_unless:status,cancelled,failed_delivery', 'nullable', 'string', 'max:240'],
         ]);
+        if (! empty($data['tracking_verified']) && (! isset($data['tracking_reference']) ||
+            ! preg_match('/\A[A-Za-z0-9][A-Za-z0-9._\/-]{0,79}\z/', $data['tracking_reference']))) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['tracking_reference' => 'Enter the verified carrier tracking code, not a URL or note.']);
+        }
         StorefrontFulfillment::transition($order, $data, $request->user());
 
         return $this->respond($order);
@@ -76,6 +81,8 @@ final class PosOnlineOrderController extends Controller
                 'lines.*.restock' => ['required', 'integer', 'between:0,99'],
             ],
             'collection' => ['collected_minor' => $amount],
+            'refund' => ['reference' => $reference, 'refund_minor' => ['required', 'integer', 'between:1,9000000000000000'],
+                'note' => ['required', 'string', 'max:240']],
             'settlement' => ['reference' => $reference, 'cash_minor' => $amount, 'fee_minor' => $amount, 'tax_minor' => $amount],
         };
         $data = $request->validate($rules + ['note' => ['nullable', 'string', 'max:240']]);

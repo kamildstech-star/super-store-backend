@@ -37,6 +37,15 @@ final class StoreCustomerSession
         }
     }
 
+    public static function addressRevision(?array $address): ?string
+    {
+        if ($address === null) {
+            return null;
+        }
+        ksort($address);
+        return hash_hmac('sha256', json_encode($address, JSON_THROW_ON_ERROR), config('app.key'));
+    }
+
     public static function profile(object $customer): array
     {
         return ['id' => (int) $customer->id, 'name' => $customer->name, 'email' => $customer->email,

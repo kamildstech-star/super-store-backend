@@ -21,6 +21,7 @@ class StorefrontCheckoutController extends Controller
     {
         $customer = $this->customer($request);
         $data = $request->validate([
+            'address_revision' => ['sometimes', 'required', 'regex:/\A[a-f0-9]{64}\z/'],
             'items' => ['required', 'array', 'list', 'min:1', 'max:100'],
             'items.*' => ['required', 'array:product_id,quantity,expected_price_minor'],
             'items.*.product_id' => ['required', 'integer', 'min:1', 'distinct'],
@@ -32,6 +33,12 @@ class StorefrontCheckoutController extends Controller
             'expected_price_minor' => isset($i['expected_price_minor']) ? (int) $i['expected_price_minor'] : null,
         ], $data['items']);
         usort($items, fn ($a, $b) => $a['product_id'] <=> $b['product_id']);
+        if (isset($data['address_revision']) && ! hash_equals(
+            StoreCustomerSession::addressRevision(StoreCustomerSession::profile($customer)['address']) ?? '',
+            $data['address_revision']
+        )) {
+            abort(409, 'Your saved address was changed in another session. Review and save the intended address again.');
+        }
         $quote = $this->snapshot($customer, $items, false);
         $token = null;
         if ($quote['ready']) {
@@ -123,7 +130,19 @@ class StorefrontCheckoutController extends Controller
         $record = $this->owned($customer)->where('id', strtolower($order))->first();
         abort_unless($record, 404);
 
-        return response()->json(['order' => $this->projectCurrent($record)]);
+        $dispatch = DB::table('store_order_events')->where('store_order_id', $record->id)
+            ->where('status', 'dispatched')->first(['created_at', 'tracking_reference', 'tracking_verified']);
+        $refunded = DB::table('store_order_resolutions')->where('store_order_id', $record->id)
+            ->where('kind', 'refund')->pluck('payload')
+            ->sum(fn (string $payload): int => (int) json_decode($payload, true, flags: JSON_THROW_ON_ERROR)['refund_minor']);
+
+        return response()->json(['order' => $this->projectCurrent($record) + [
+            'shipment' => $dispatch ? [
+                'handed_over_at' => \Illuminate\Support\Carbon::parse($dispatch->created_at)->toIso8601String(),
+                'tracking_reference' => $dispatch->tracking_verified ? $dispatch->tracking_reference : null,
+            ] : null,
+            'refunded_minor' => (int) $refunded,
+        ]])->header('Cache-Control', 'private, no-store');
     }
 
     private function snapshot(object $customer, array $items, bool $lock): array

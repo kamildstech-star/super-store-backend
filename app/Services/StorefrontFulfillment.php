@@ -64,10 +64,11 @@ final class StorefrontFulfillment
                 'courier' => $command['courier'] ?? null,
                 'tracking_reference' => $command['tracking_reference'] ?? null,
                 'reason' => $command['reason'] ?? null,
+                'tracking_verified' => (bool) ($command['tracking_verified'] ?? false),
             ];
             if ($previous === $next) {
                 $event = DB::table('store_order_events')->where('store_order_id', $order->id)->where('status', $next)->first();
-                abort_unless($event && $event->courier === $metadata["courier"] && $event->tracking_reference === $metadata["tracking_reference"] && $event->reason === $metadata["reason"], 409, 'This action was already recorded with different details.');
+                abort_unless($event && $event->courier === $metadata["courier"] && $event->tracking_reference === $metadata["tracking_reference"] && $event->reason === $metadata["reason"] && (bool) $event->tracking_verified === $metadata['tracking_verified'], 409, 'This action was already recorded with different details.');
                 return;
             }
             abort_unless(in_array($next, self::NEXT[$previous], true), 409,

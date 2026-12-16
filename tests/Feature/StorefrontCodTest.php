@@ -302,6 +302,72 @@ class StorefrontCodTest extends TestCase
         $this->assertDatabaseCount('store_order_resolutions', 3);
     }
 
+    public function test_storefront_delivery_revision_rejects_same_zone_address_replacement_before_quote(): void
+    {
+        $this->enable();
+        $p = $this->item();
+        $token = $this->shop();
+        $address = ['recipient' => 'Test buyer', 'phone' => '03000000000', 'address_line' => 'Street A', 'zone_id' => 1];
+        $route = '/api/store/customer/address';
+        $a = $this->withToken($token)->putJson($route, $address)->assertOk()->json('address_revision');
+        $b = $this->putJson($route, array_replace($address, ['address_line' => 'Street B']))->assertOk()->json('address_revision');
+        $items = [['product_id' => $p->id, 'quantity' => 1]];
+        $this->postJson('/api/store/checkout/quote', ['address_revision' => $a, 'items' => $items])->assertConflict();
+        $quote = $this->postJson('/api/store/checkout/quote', ['address_revision' => $b, 'items' => $items])
+            ->assertOk()->assertJsonPath('address.address_line', 'Street B')->json('quote_token');
+        $this->putJson($route, $address)->assertOk();
+        $this->postJson('/api/store/orders', ['attempt_id' => (string) Str::uuid(), 'quote_token' => $quote])->assertConflict();
+        $this->assertDatabaseCount('pos_online_stock_holds', 0);
+    }
+
+    public function test_storefront_delivery_tracking_and_cod_close_keep_customer_refunds_separate(): void
+    {
+        $this->enable();
+        $p = $this->item();
+        $token = $this->shop();
+        $other = $this->shop('other');
+        $quote = $this->quote($token, $p);
+        $place = ['attempt_id' => (string) Str::uuid(), 'quote_token' => $quote['quote_token']];
+        $ref = $this->postJson('/api/store/orders', $place)->assertCreated()->json('order.reference');
+        $report = '/api/pos/online-orders/cod-close?from=2026-12-17&to=2026-12-17';
+        $this->getJson($report)->assertUnauthorized();
+        $buyer = '/api/store/orders/'.$ref;
+        $this->getJson($buyer)->assertJsonPath('order.shipment', null);
+        $this->flushHeaders();
+        $this->actingAs(User::create(['name' => 'Test manager', 'email' => 'close@example.test', 'password' => 'staff-only-secret']));
+        $path = '/api/pos/online-orders/'.$ref;
+        foreach (['confirmed', 'packed'] as $status) {
+            $this->postJson($path.'/status', ['status' => $status])->assertOk();
+        }
+        $dispatch = ['status' => 'dispatched', 'courier' => 'Internal dispatch name', 'tracking_reference' => 'ABC-42', 'tracking_verified' => true];
+        $this->postJson($path.'/status', array_replace($dispatch, ['tracking_reference' => 'https://example.test']))->assertUnprocessable();
+        $this->postJson($path.'/status', $dispatch)->assertOk();
+        $this->postJson($path.'/status', $dispatch)->assertOk();
+        $this->postJson($path.'/status', array_replace($dispatch, ['tracking_reference' => 'WRONG']))->assertConflict();
+        $this->postJson($path.'/status', ['status' => 'delivered'])->assertOk();
+        $refund = ['refund_minor' => 10000, 'note' => 'Transfer for verified refund', 'reference' => 'REPAY-1'];
+        $this->postJson($path.'/resolutions/refund', $refund)->assertUnprocessable();
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-16 18:59:59', 'UTC'), function () use ($path) {
+            $this->postJson($path.'/resolutions/collection', ['collected_minor' => 29000])->assertOk();
+        });
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-16 19:00:00', 'UTC'), function () use ($path, $refund) {
+            $this->postJson($path.'/resolutions/settlement', ['cash_minor' => 28000, 'fee_minor' => 800, 'tax_minor' => 200, 'reference' => 'PAYOUT-1'])->assertOk();
+            $this->postJson($path.'/resolutions/refund', $refund)->assertOk()->assertJsonPath('order.resolution.cod.refunded_minor', 10000);
+            $this->postJson($path.'/resolutions/refund', $refund)->assertOk();
+            $this->postJson($path.'/resolutions/refund', array_replace($refund, ['refund_minor' => 20000, 'reference' => 'REPAY-2']))->assertUnprocessable();
+        });
+        $this->getJson($report)->assertOk()->assertJsonPath('opening_due_minor', 29000)
+            ->assertJsonPath('closing_due_minor', 0)->assertJsonPath('totals.collected_minor', 0)
+            ->assertJsonPath('totals.received_minor', 28000)->assertJsonPath('totals.fee_minor', 800)
+            ->assertJsonPath('totals.tax_minor', 200)->assertJsonPath('totals.refunded_minor', 10000);
+        $this->withToken($token)->getJson($buyer)->assertOk()->assertJsonPath('order.shipment.tracking_reference', 'ABC-42')
+            ->assertJsonMissingPath('order.shipment.courier')->assertJsonPath('order.refunded_minor', 10000);
+        $this->withToken($other)->getJson($buyer)->assertNotFound();
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+        $this->assertDatabaseCount('pos_orders', 0);
+        $this->assertDatabaseHas('pos_products', ['id' => $p->id, 'stock_milli' => 0, 'reserved_milli' => 0]);
+    }
+
     public function test_storefront_delivery_settings_are_staff_only_versioned_and_default_paused(): void
     {
         config(['storefront.checkout_enabled' => true]);

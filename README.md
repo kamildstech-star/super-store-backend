@@ -238,3 +238,18 @@ Pull the latest backend and rerun `php artisan migrate`. The same pending migrat
 #### Delivery settings and pause
 
 New-order intake starts paused. Managers can create, edit or disable service areas without editing .env for each fee. Disabling the last area pauses checkout. A legacy saved address needs the customer to select an active area before their next order. Old orders keep the zone, address, fee and estimate they accepted (or their original legacy city if no zone was stored). A fee/estimate change or disabled area invalidates an uncommitted quote before stock is held. The pause is separate from STORE_CHECKOUT_ENABLED: existing accounts, My Orders, committed retry/recovery and fulfillment keep working. Reopening the switch does not enable the production preview gate.
+
+### Online COD close and delivered-order refunds
+After updating all three projects, run the new Laravel migration before restarting.
+In POS → Online Orders → COD daily close, choose a Pakistan date range. Activity is
+grouped by posting date, not the day a bank credited the payout. Opening and
+closing courier balances include earlier unsettled collections. Customer refunds
+are shown separately and do not alter courier balance or the counter drawer.
+
+For a delivered order with collection recorded, use **Record customer refund**
+only after paying the customer outside POS. Enter the amount, actual payment
+reference and reason/method. Multiple partial refunds are allowed up to the
+recorded collection; retries with the same reference and details are safe.
+This does not transfer funds or restock items. Failed-delivery physical returns
+remain a separate workflow. At Dispatch, explicitly verify the carrier tracking
+code before exposing it to the customer; old unverified codes stay private.
