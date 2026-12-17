@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\PosProduct;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -16,23 +17,68 @@ class StorefrontCatalogController extends Controller
             ->whereHas('unit', fn (Builder $unit) => $unit->where('quantity_precision', 0));
     }
 
-    public function index(): JsonResponse
-    {
-        $products = $this->published()->with(['category:id,name', 'unit:id,name,quantity_precision'])
-            ->orderBy('sort_order')->orderBy('id')
-            ->get(['id', 'category_id', 'unit_id', 'name', 'online_description', 'price_minor', 'stock_milli', 'reserved_milli', 'image_path'])
-            ->map(fn (PosProduct $product): array => [
-                'id' => $product->id,
-                'name' => $product->name,
-                'category' => $product->category->name,
-                'unit' => $product->unit->name,
-                'description' => $product->online_description ?? '',
-                'price_minor' => $product->price_minor,
-                'available' => $product->sellableStockMilli() >= 1000,
-                'image_url' => $this->imageKey($product) === null ? null : '/api/store/images/'.$this->imageKey($product),
-            ]);
+    private const COLUMNS = ['id', 'category_id', 'unit_id', 'name', 'online_description', 'price_minor', 'stock_milli', 'reserved_milli', 'image_path'];
 
-        return response()->json(['products' => $products])->header('Cache-Control', 'no-store');
+    public function index(Request $request): JsonResponse
+    {
+        $input = $request->validate([
+            'view' => ['sometimes', 'string', 'in:browse,items'],
+            'q' => ['nullable', 'string', 'max:100'],
+            'category' => ['nullable', 'string', 'max:200'],
+            'page' => ['sometimes', 'integer', 'min:1', 'max:10000'],
+            'limit' => ['sometimes', 'integer', 'min:1', 'max:48'],
+            'ids' => ['nullable', 'string', 'max:3199', 'regex:/^[1-9][0-9]{0,14}(?:,[1-9][0-9]{0,14}){0,199}$/D'],
+        ]);
+        $query = $this->published()->with(['category:id,name', 'unit:id,name,quantity_precision'])
+            ->orderBy('sort_order')->orderBy('id');
+        $view = $input['view'] ?? null;
+        $payload = [];
+        if ($view === 'items') {
+            $ids = $input['ids'] ?? '';
+            $products = $ids === '' ? collect() : $query->whereIn('id', explode(',', $ids))->get(self::COLUMNS);
+            $payload['view'] = 'items';
+        } elseif ($view === 'browse') {
+            $search = trim($input['q'] ?? '');
+            $category = $input['category'] ?? '';
+            if ($search !== '') {
+                // Treat LIKE metacharacters as part of the product name.
+                $literal = strtr(mb_strtolower($search), ['!' => '!!', '%' => '!%', '_' => '!_']);
+                $query->whereRaw("LOWER(name) LIKE ? ESCAPE '!'", ['%'.$literal.'%']);
+            } elseif ($category !== '') {
+                $query->whereHas('category', fn (Builder $row) => $row->where('name', $category));
+            }
+            $page = $query->paginate((int) ($input['limit'] ?? 24), self::COLUMNS, 'page', (int) ($input['page'] ?? 1));
+            $products = collect($page->items());
+            $facets = $this->published()->selectRaw('category_id, COUNT(*) AS product_count')
+                ->with('category:id,name')->groupBy('category_id')->orderBy('category_id')->get()
+                ->map(fn (PosProduct $row): array => ['name' => $row->category->name, 'count' => (int) $row->product_count])
+                ->sortBy('name', SORT_NATURAL | SORT_FLAG_CASE)->values();
+            $payload = ['view' => 'browse', 'page' => $page->currentPage(), 'total' => $page->total(),
+                'pages' => min(10000, $page->lastPage()), 'categories' => $facets];
+        } else {
+            // Existing storefronts retain their old contract during rollout.
+            $products = $query->get(self::COLUMNS);
+        }
+
+        $payload['products'] = $products->map(fn (PosProduct $product): array => $this->publicProduct($product))->values();
+
+        return response()->json($payload)->header('Cache-Control', 'no-store');
+    }
+
+    private function publicProduct(PosProduct $product): array
+    {
+        $image = $this->imageKey($product);
+
+        return [
+            'id' => $product->id,
+            'name' => $product->name,
+            'category' => $product->category->name,
+            'unit' => $product->unit->name,
+            'description' => $product->online_description ?? '',
+            'price_minor' => $product->price_minor,
+            'available' => $product->sellableStockMilli() >= 1000,
+            'image_url' => $image === null ? null : '/api/store/images/'.$image,
+        ];
     }
 
     private function imageKey(PosProduct $product): ?string
