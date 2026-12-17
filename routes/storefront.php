@@ -4,9 +4,13 @@ use App\Http\Controllers\StorefrontCatalogController;
 use App\Http\Controllers\StoreCustomerPasswordResetController;
 use App\Services\StoreCustomerPasswordReset;
 use App\Services\StorefrontDelivery;
+use App\Http\Controllers\StorefrontBrandingController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('api/store')->group(function (): void {
+    Route::get('branding', [StorefrontBrandingController::class, 'display'])->middleware('throttle:120,1,store-branding');
+    Route::get('branding/logo/{digest}', [StorefrontBrandingController::class, 'logo'])
+        ->where('digest', '[a-f0-9]{64}')->middleware('throttle:180,1,store-branding-logo');
     Route::get('catalog', [StorefrontCatalogController::class, 'index'])->middleware('throttle:120,1,store-catalog');
     Route::get('images/{key}', [StorefrontCatalogController::class, 'image'])
         ->where('key', '[1-9][0-9]{0,14}-[a-f0-9]{32}\.jpg')
