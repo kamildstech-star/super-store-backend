@@ -20,7 +20,7 @@ class StorefrontBrandingTest extends TestCase
         $this->getJson($api)->assertUnauthorized();
         $this->putJson($api, ['name' => 'Guest', 'revision' => 1])->assertUnauthorized();
 
-        $this->actingAs(User::factory()->create());
+        $this->actingAs(User::create(['name' => 'QA operator', 'email' => 'branding@example.test', 'password' => 'fixture-password']));
         $logo = UploadedFile::fake()->createWithContent('logo.png', base64_decode(
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
         ));
