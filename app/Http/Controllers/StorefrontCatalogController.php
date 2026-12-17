@@ -124,4 +124,30 @@ class StorefrontCatalogController extends Controller
             'Content-Type' => 'image/jpeg', 'Cache-Control' => 'no-store', 'X-Content-Type-Options' => 'nosniff',
         ]);
     }
+
+    // Reuse storefront publication and sellable-stock rules even for out-of-stock saved items.
+    public function wishlistProducts(array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+
+        return $this->published()->whereIn('id', $ids)->with(['category:id,name', 'unit:id,name,quantity_precision'])
+            ->orderBy('name')->orderBy('id')
+            ->get(['id', 'category_id', 'unit_id', 'name', 'online_description', 'price_minor', 'stock_milli', 'reserved_milli', 'image_path'])
+            ->map(function (PosProduct $product): array {
+                $image = $this->imageKey($product);
+
+                return [
+                    'id' => $product->id,
+                    'name' => $product->name,
+                    'category' => $product->category->name,
+                    'unit' => $product->unit->name,
+                    'description' => $product->online_description ?? '',
+                    'price_minor' => $product->price_minor,
+                    'available' => $product->sellableStockMilli() >= 1000,
+                    'image_url' => $image === null ? null : '/api/store/images/'.$image,
+                ];
+            })->all();
+    }
 }

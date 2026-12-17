@@ -26,6 +26,9 @@ Route::prefix('api/store')->group(function (): void {
         Route::post('customer/forgot-password', [StoreCustomerPasswordResetController::class, 'requestLink'])->middleware('throttle:12,1,store-password-mail');
         Route::post('customer/reset-password', [StoreCustomerPasswordResetController::class, 'reset'])->middleware('throttle:20,1,store-password-reset');
         Route::post('customer/logout', [\App\Http\Controllers\StorefrontAccountController::class, 'logout'])->middleware('throttle:60,1,store-account-writes');
+        Route::get('customer/wishlist', [\App\Http\Controllers\StorefrontWishlistController::class, 'index'])->middleware('throttle:120,1,store-wishlist-reads');
+        Route::put('customer/wishlist/{product}', [\App\Http\Controllers\StorefrontWishlistController::class, 'update'])
+            ->where('product', '[1-9][0-9]{0,14}')->middleware('throttle:90,1,store-wishlist-writes');
         Route::put('customer/address', [\App\Http\Controllers\StorefrontAccountController::class, 'address'])->middleware('throttle:60,1,store-account-writes');
         Route::post('checkout/quote', [\App\Http\Controllers\StorefrontCheckoutController::class, 'quote'])->middleware('throttle:60,1,store-checkout-quote');
         Route::post('orders', [\App\Http\Controllers\StorefrontCheckoutController::class, 'place'])->middleware('throttle:60,1,store-checkout-place');
