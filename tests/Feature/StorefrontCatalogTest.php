@@ -52,6 +52,35 @@ class StorefrontCatalogTest extends TestCase
         $this->getJson($path)->assertJsonCount(0, 'products');
     }
 
+    public function test_storefront_browse_and_item_lookup_are_bounded_and_use_published_stock(): void
+    {
+        $this->seed();
+        $rows = PosProduct::whereHas('unit', fn ($q) => $q->where('quantity_precision', 0))->orderBy('id')->take(4)->get();
+        [$first, $second, $third, $hidden] = $rows->all();
+        foreach ([$first, $second, $third, $hidden] as $i => $product) {
+            $product->forceFill([
+                'name' => ['QA Daal 10% Pack', 'QA Daal 100 Pack', 'QA Rice', 'QA Daal Hidden'][$i],
+                'category_id' => $first->category_id,
+                'online_published' => $i < 3,
+                'is_active' => true,
+                'sort_order' => $i,
+                'stock_milli' => 1000,
+                'reserved_milli' => $i === 0 ? 1000 : 0,
+            ])->save();
+        }
+        $path = '/api/store/catalog';
+        $this->getJson($path.'?view=browse&q=daal&limit=1&page=2')->assertOk()
+            ->assertJsonPath('total', 2)->assertJsonPath('pages', 2)->assertJsonPath('page', 2)
+            ->assertJsonPath('products.0.id', $second->id)->assertJsonPath('categories.0.count', 3);
+        $this->getJson($path.'?'.http_build_query(['view' => 'browse', 'q' => '10% Pack']))
+            ->assertOk()->assertJsonPath('total', 1)->assertJsonPath('products.0.available', false)
+            ->assertJsonMissingPath('products.0.reserved_milli');
+        $this->getJson($path.'?view=items&ids='.$first->id.','.$hidden->id)
+            ->assertOk()->assertJsonCount(1, 'products')->assertJsonPath('products.0.id', $first->id);
+        $this->getJson($path.'?view=items')->assertOk()->assertJsonCount(0, 'products');
+        $this->getJson($path.'?view=browse&limit=49')->assertUnprocessable();
+    }
+
     public function test_storefront_holds_do_not_move_physical_stock_and_block_register_and_adjustments(): void
     {
         $this->seed();
