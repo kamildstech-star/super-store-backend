@@ -15,14 +15,20 @@ final class PosOnlineOrderController extends Controller
     public function index(Request $request): JsonResponse
     {
         $filters = $request->validate([
-            'status' => ['nullable', Rule::in(array_keys(StorefrontFulfillment::NEXT))],
+            'status' => ['nullable', Rule::in([...array_keys(StorefrontFulfillment::NEXT), 'collection_missing'])],
             'reference' => ['nullable', 'regex:/\A[a-f0-9-]{1,36}\z/i'],
             'page' => ['nullable', 'integer', 'between:1,10000'],
         ]);
         $query = DB::table('store_orders')->select(['id', 'status', 'created_at', 'expires_at', 'total_minor']);
+        $collection = DB::table('store_order_resolutions')->selectRaw('1')
+            ->whereColumn('store_order_resolutions.store_order_id', 'store_orders.id')
+            ->where('kind', 'collection');
+        $query->selectRaw('exists ('.$collection->toSql().') as collection_recorded', $collection->getBindings());
         $at = now();
         $status = $filters['status'] ?? null;
-        if ($status === 'pending') {
+        if ($status === 'collection_missing') {
+            $query->where('status', 'delivered')->whereNotExists($collection);
+        } elseif ($status === 'pending') {
             $query->where('status', 'pending')->where('expires_at', '>', $at);
         } elseif ($status === 'expired') {
             $query->where(fn ($q) => $q->where('status', 'expired')
@@ -38,6 +44,7 @@ final class PosOnlineOrderController extends Controller
             'reference' => $order->id,
             'status' => StorefrontFulfillment::status($order),
             'total_minor' => (int) $order->total_minor,
+            'collection_missing' => $order->status === 'delivered' && ! (bool) $order->collection_recorded,
             'created_at' => Carbon::parse($order->created_at)->toIso8601String(),
         ]);
 

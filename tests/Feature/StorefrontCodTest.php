@@ -302,6 +302,34 @@ class StorefrontCodTest extends TestCase
         $this->assertDatabaseCount('store_order_resolutions', 3);
     }
 
+    public function test_storefront_collection_queue_excludes_dispatched_orders_and_treats_verified_zero_as_recorded(): void
+    {
+        $this->enable();
+        $ref = $this->resolutionOrder($this->item(), $this->shop());
+        $orders = '/api/pos/online-orders';
+        $order = $orders.'/'.$ref;
+        $queue = $orders.'?status=collection_missing';
+        $this->getJson($queue)->assertOk()->assertJsonPath('total', 0);
+
+        $this->postJson($order.'/status', ['status' => 'delivered'])->assertOk();
+        DB::table('store_orders')->where('id', $ref)->update(['created_at' => now()->subDays(20)]);
+        $this->getJson($queue.'&reference='.substr($ref, 0, 8))->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.reference', $ref)
+            ->assertJsonPath('data.0.status', 'delivered')
+            ->assertJsonPath('data.0.collection_missing', true);
+        $this->assertDatabaseCount('store_order_resolutions', 0);
+
+        $this->postJson($order.'/resolutions/collection', ['collected_minor' => 0])->assertUnprocessable();
+        $this->postJson($order.'/resolutions/collection', ['collected_minor' => 0, 'note' => 'Rider confirmed no cash was collected.'])
+            ->assertOk()->assertJsonPath('order.resolution.cod.collected_minor', 0);
+        $this->getJson($queue)->assertOk()->assertJsonPath('total', 0);
+        $this->getJson($orders.'?status=delivered&reference='.$ref)
+            ->assertOk()->assertJsonPath('data.0.collection_missing', false);
+        $this->assertDatabaseCount('store_order_resolutions', 1);
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+    }
+
     public function test_storefront_delivery_revision_rejects_same_zone_address_replacement_before_quote(): void
     {
         $this->enable();
