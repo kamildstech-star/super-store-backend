@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\StoreCustomerSession;
+use App\Services\StorefrontAddress;
 use App\Services\StorefrontDelivery;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
@@ -64,17 +65,7 @@ class StorefrontAccountController extends Controller
     {
         $customer = StoreCustomerSession::customer($request);
         abort_unless($customer, 401);
-        $data = $request->validate([
-            'recipient' => ['required', 'string', 'max:120'],
-            'phone' => ['required', 'string', 'regex:/^[0-9+ ()-]{7,24}$/', function ($attribute, $value, $fail): void {
-                $digits = preg_replace('/\D/', '', $value);
-                if (strlen($digits) < 7 || strlen($digits) > 15) {
-                    $fail('Enter a valid delivery phone number.');
-                }
-            }],
-            'address_line' => ['required', 'string', 'max:250'],
-            'zone_id' => ['required', 'integer', 'min:1'],
-        ]);
+        $data = $request->validate(StorefrontAddress::rules());
         $zone = StorefrontDelivery::activeZone((int) $data['zone_id']);
         if (! $zone) {
             throw ValidationException::withMessages(['zone_id' => 'That delivery area is not available. Choose an active area.']);
