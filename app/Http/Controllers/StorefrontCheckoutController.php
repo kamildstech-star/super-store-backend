@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\PosProduct;
 use App\Services\PosOnlineStock;
 use App\Services\StoreCustomerSession;
+use App\Services\StorefrontAddress;
 use App\Services\StorefrontDelivery;
 use App\Services\StorefrontOrders;
 use Illuminate\Contracts\Encryption\DecryptException;
@@ -21,6 +22,9 @@ class StorefrontCheckoutController extends Controller
     {
         $customer = $this->customer($request);
         $data = $request->validate([
+            'delivery_address' => ['sometimes', 'required', 'array:recipient,phone,address_line,zone_id', 'prohibits:address_revision'],
+            ...StorefrontAddress::rules('delivery_address'),
+            'save_as_default' => ['exclude_without:delivery_address', 'boolean'],
             'address_revision' => ['sometimes', 'required', 'regex:/\A[a-f0-9]{64}\z/'],
             'items' => ['required', 'array', 'list', 'min:1', 'max:100'],
             'items.*' => ['required', 'array:product_id,quantity,expected_price_minor'],
@@ -39,16 +43,26 @@ class StorefrontCheckoutController extends Controller
         )) {
             abort(409, 'Your saved address was changed in another session. Review and save the intended address again.');
         }
-        $quote = $this->snapshot($customer, $items, false);
+        $orderAddress = $data['delivery_address'] ?? null;
+        $saveAsDefault = (bool) ($data['save_as_default'] ?? false);
+        $quote = $this->snapshot($customer, $items, false, $orderAddress);
         $token = null;
         if ($quote['ready']) {
             $token = Crypt::encryptString(json_encode([
-                'purpose' => 'storefront-checkout-v2', 'customer' => (int) $customer->id,
+                'purpose' => $orderAddress === null ? 'storefront-checkout-v2' : 'storefront-checkout-v3',
+                'customer' => (int) $customer->id,
                 'expires' => now()->addMinutes(10)->timestamp, 'items' => $items, 'digest' => $this->digest($quote),
+                ...($orderAddress === null ? [] : [
+                    'delivery_address' => $orderAddress,
+                    'save_as_default' => $saveAsDefault,
+                    'default_revision' => $saveAsDefault
+                        ? StoreCustomerSession::addressRevision(StoreCustomerSession::profile($customer)['address'])
+                        : null,
+                ]),
             ], JSON_THROW_ON_ERROR));
         }
 
-        return response()->json($quote + ['quote_token' => $token]);
+        return response()->json($quote + ['quote_token' => $token, 'address_mode' => $orderAddress === null ? 'saved' : 'order']);
     }
 
     public function place(Request $request): JsonResponse
@@ -71,20 +85,28 @@ class StorefrontCheckoutController extends Controller
                 abort_unless(hash_equals($existing->request_hash, $requestHash), 409, 'This checkout attempt already has different terms.');
                 StorefrontOrders::expire($existing->id);
 
-                return response()->json(['order' => StorefrontOrders::project($this->owned($customer)->where('id', $existing->id)->first())]);
+                return response()->json([
+                    'order' => StorefrontOrders::project($this->owned($customer)->where('id', $existing->id)->first()),
+                    'customer' => StoreCustomerSession::profile($locked),
+                ]);
             }
             try {
                 $signed = json_decode(Crypt::decryptString($data['quote_token']), true, flags: JSON_THROW_ON_ERROR);
             } catch (DecryptException|\JsonException) {
                 $this->stale();
             }
-            if (($signed['purpose'] ?? null) !== 'storefront-checkout-v2' ||
+            $orderScoped = ($signed['purpose'] ?? null) === 'storefront-checkout-v3';
+            if ((! $orderScoped && ($signed['purpose'] ?? null) !== 'storefront-checkout-v2') ||
                 ($signed['customer'] ?? null) !== (int) $customer->id ||
                 ($signed['expires'] ?? 0) <= now()->timestamp) {
                 $this->stale();
             }
 
-            $quote = $this->snapshot($locked, $signed['items'], true);
+            $saveAsDefault = $orderScoped && ($signed['save_as_default'] ?? false) === true;
+            if ($saveAsDefault && $signed['default_revision'] !== StoreCustomerSession::addressRevision(StoreCustomerSession::profile($locked)['address'])) {
+                abort(409, 'Your default address changed in another session. Review the delivery address again.');
+            }
+            $quote = $this->snapshot($locked, $signed['items'], true, $orderScoped ? $signed['delivery_address'] : null);
             if (! $quote['ready'] || ! hash_equals($signed['digest'], $this->digest($quote))) {
                 $this->stale();
             }
@@ -102,7 +124,16 @@ class StorefrontCheckoutController extends Controller
                 'expires_at' => now()->addMinutes(config('storefront.hold_minutes')), 'created_at' => now(), 'updated_at' => now(),
             ]);
 
-            return response()->json(['order' => StorefrontOrders::project($this->owned($customer)->where('id', $id)->first())], 201);
+            if ($saveAsDefault) {
+                // This write is part of the same transaction and is never replayed on an order retry.
+                $locked->address = json_encode($quote['address'], JSON_THROW_ON_ERROR);
+                DB::table('store_customers')->where('id', $customer->id)->update(['address' => $locked->address, 'updated_at' => now()]);
+            }
+
+            return response()->json([
+                'order' => StorefrontOrders::project($this->owned($customer)->where('id', $id)->first()),
+                'customer' => StoreCustomerSession::profile($locked),
+            ], 201);
         }, 3);
     }
 
@@ -145,10 +176,10 @@ class StorefrontCheckoutController extends Controller
         ]])->header('Cache-Control', 'private, no-store');
     }
 
-    private function snapshot(object $customer, array $items, bool $lock): array
+    private function snapshot(object $customer, array $items, bool $lock, ?array $orderAddress = null): array
     {
         StorefrontDelivery::requireAccepting($lock);
-        $address = StoreCustomerSession::profile($customer)['address'];
+        $address = $orderAddress ?? StoreCustomerSession::profile($customer)['address'];
         $zone = StorefrontDelivery::activeZone((int) ($address['zone_id'] ?? 0), $lock);
         if (! $address || ! $zone) {
             if ($lock) {

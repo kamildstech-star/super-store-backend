@@ -61,6 +61,61 @@ class StorefrontCodTest extends TestCase
         ])->assertOk()->json();
     }
 
+    public function test_storefront_order_address_keeps_the_default_until_explicit_successful_confirmation(): void
+    {
+        $this->enable();
+        $p = $this->item();
+        $p->forceFill(['stock_milli' => 2000])->save();
+        $token = $this->shop();
+        DB::table('store_delivery_zones')->insert([
+            'id' => 2, 'city' => 'Test City', 'area' => 'Second Area', 'name_key' => hash('sha256', 'second-fixture'),
+            'fee_minor' => 3000, 'estimate' => 'Tomorrow', 'active' => true,
+        ]);
+        $address = ['recipient' => 'Other Receiver', 'phone' => '03000000001', 'address_line' => 'Other Street 44', 'zone_id' => 2];
+        $input = ['delivery_address' => $address, 'items' => [['product_id' => $p->id, 'quantity' => 1]]];
+        $preview = '/api/store/checkout/quote';
+        $orders = '/api/store/orders';
+        $profile = '/api/store/customer/session';
+
+        $this->withToken($token)->postJson($preview, array_replace($input, ['delivery_address' => $address + ['city' => 'Untrusted']]))
+            ->assertUnprocessable();
+        $this->postJson($preview, array_replace($input, ['delivery_address' => array_replace($address, ['zone_id' => 999])]))
+            ->assertUnprocessable();
+        $first = $this->postJson($preview, $input)->assertOk()->assertJsonPath('address_mode', 'order')
+            ->assertJsonPath('address.city', 'Test City')->assertJsonPath('address.area', 'Second Area')
+            ->assertJsonPath('delivery_fee_minor', 3000)->json('quote_token');
+        $this->getJson($profile)->assertJsonPath('customer.address.address_line', 'Fixture Lane 12');
+        $this->assertDatabaseCount('pos_online_stock_holds', 0);
+        DB::table('store_delivery_zones')->where('id', 2)->update(['fee_minor' => 4500]);
+        $this->postJson($orders, ['attempt_id' => (string) Str::uuid(), 'quote_token' => $first])->assertConflict();
+        $this->assertDatabaseCount('store_orders', 0);
+        $this->assertDatabaseCount('pos_online_stock_holds', 0);
+
+        $once = $this->postJson($preview, $input)->assertOk()->assertJsonPath('total_minor', 28500)->json('quote_token');
+        $order = $this->postJson($orders, ['attempt_id' => (string) Str::uuid(), 'quote_token' => $once])->assertCreated()
+            ->assertJsonPath('order.address.address_line', 'Other Street 44')
+            ->assertJsonPath('customer.address.address_line', 'Fixture Lane 12')->json('order.reference');
+        $this->getJson($profile)->assertJsonPath('customer.address.zone_id', 1);
+
+        $opted = $this->postJson($preview, $input + ['save_as_default' => true])->assertOk()->assertJsonPath('ready', true)->json('quote_token');
+        $this->getJson($profile)->assertJsonPath('customer.address.zone_id', 1);
+        $this->putJson('/api/store/customer/address', array_replace($address, ['zone_id' => 1, 'address_line' => 'Changed in account']))
+            ->assertOk();
+        $this->postJson($orders, ['attempt_id' => (string) Str::uuid(), 'quote_token' => $opted])->assertConflict();
+        $this->getJson($profile)->assertJsonPath('customer.address.address_line', 'Changed in account');
+
+        $updated = array_replace($input, ['delivery_address' => array_replace($address, ['address_line' => 'New default 55'])]);
+        $opted = $this->postJson($preview, $updated + ['save_as_default' => true])->assertOk()->assertJsonPath('ready', true)->json('quote_token');
+        $payload = ['attempt_id' => (string) Str::uuid(), 'quote_token' => $opted];
+        $this->postJson($orders, $payload)->assertCreated()->assertJsonPath('customer.address.address_line', 'New default 55');
+        $this->getJson($orders.'/'.$order)->assertOk()->assertJsonPath('order.address.address_line', 'Other Street 44')
+            ->assertJsonPath('order.delivery_fee_minor', 4500);
+        $this->putJson('/api/store/customer/address', $address)->assertOk();
+        $this->postJson($orders, $payload)->assertOk()->assertJsonPath('customer.address.address_line', 'Other Street 44')
+            ->assertJsonPath('order.address.address_line', 'New default 55');
+        $this->assertDatabaseCount('store_orders', 2);
+    }
+
     public function test_storefront_cod_defaults_off_and_customer_login_is_not_staff_login(): void
     {
         $this->getJson('/api/store/checkout/status')->assertJsonPath('enabled', false);
