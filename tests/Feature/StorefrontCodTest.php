@@ -65,7 +65,7 @@ class StorefrontCodTest extends TestCase
     {
         $this->enable();
         $p = $this->item();
-        $p->update(['stock_milli' => 2000]);
+        $p->forceFill(['stock_milli' => 2000])->save();
         $token = $this->shop();
         DB::table('store_delivery_zones')->insert([
             'id' => 2, 'city' => 'Test City', 'area' => 'Second Area', 'name_key' => hash('sha256', 'second-fixture'),
@@ -97,7 +97,7 @@ class StorefrontCodTest extends TestCase
             ->assertJsonPath('customer.address.address_line', 'Fixture Lane 12')->json('order.reference');
         $this->getJson($profile)->assertJsonPath('customer.address.zone_id', 1);
 
-        $opted = $this->postJson($preview, $input + ['save_as_default' => true])->assertOk()->json('quote_token');
+        $opted = $this->postJson($preview, $input + ['save_as_default' => true])->assertOk()->assertJsonPath('ready', true)->json('quote_token');
         $this->getJson($profile)->assertJsonPath('customer.address.zone_id', 1);
         $this->putJson('/api/store/customer/address', array_replace($address, ['zone_id' => 1, 'address_line' => 'Changed in account']))
             ->assertOk();
@@ -105,7 +105,7 @@ class StorefrontCodTest extends TestCase
         $this->getJson($profile)->assertJsonPath('customer.address.address_line', 'Changed in account');
 
         $updated = array_replace($input, ['delivery_address' => array_replace($address, ['address_line' => 'New default 55'])]);
-        $opted = $this->postJson($preview, $updated + ['save_as_default' => true])->assertOk()->json('quote_token');
+        $opted = $this->postJson($preview, $updated + ['save_as_default' => true])->assertOk()->assertJsonPath('ready', true)->json('quote_token');
         $payload = ['attempt_id' => (string) Str::uuid(), 'quote_token' => $opted];
         $this->postJson($orders, $payload)->assertCreated()->assertJsonPath('customer.address.address_line', 'New default 55');
         $this->getJson($orders.'/'.$order)->assertOk()->assertJsonPath('order.address.address_line', 'Other Street 44')
