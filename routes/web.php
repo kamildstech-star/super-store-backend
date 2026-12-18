@@ -20,6 +20,7 @@ use App\Http\Controllers\PosReportExportController;
 use App\Http\Controllers\PosSettingsController;
 use App\Http\Controllers\PosProductImageController;
 use App\Http\Controllers\PosSupplierPaymentController;
+use App\Http\Controllers\StorefrontBrandingController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', fn () => response()->json(['service' => 'Super Store POS API']));
@@ -39,6 +40,10 @@ Route::prefix('api/pos')->group(function (): void {
     Route::middleware(['auth', 'throttle:120,1', GuardPosBackupWrites::class])->group(function (): void {
         Route::post('/auth/logout', [PosAuthController::class, 'logout']);
         Route::get('/settings', [PosSettingsController::class, 'show']);
+        Route::get('/settings/storefront-branding', [StorefrontBrandingController::class, 'show']);
+        Route::put('/settings/storefront-branding', [StorefrontBrandingController::class, 'update']);
+        Route::get('/settings/storefront-branding/logo/{digest}', [StorefrontBrandingController::class, 'logo'])
+            ->where('digest', '[a-f0-9]{64}');
         Route::get('/settings/logos/{digest}', [PosSettingsController::class, 'logo'])->where('digest', '[a-f0-9]{64}');
         Route::put('/settings', [PosSettingsController::class, 'update']);
         Route::get('/catalog', PosCatalogController::class)->name('pos.catalog');
