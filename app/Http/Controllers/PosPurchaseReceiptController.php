@@ -28,7 +28,7 @@ class PosPurchaseReceiptController extends Controller
         $supplier = $selection['supplier_id'] ?? null;
         $query = PosPurchaseReceipt::query()->orderByDesc('id');
         if ($selection['untracked_only'] ?? false) {
-            $query->where('payment_tracking', false);
+            $query->where('payment_tracking', false)->whereNull('reversed_at');
         }
         if ($supplier !== null) {
             $query->where('supplier_id', $supplier);
@@ -55,7 +55,7 @@ class PosPurchaseReceiptController extends Controller
 
     public function show(int $receipt): JsonResponse
     {
-        return response()->json(PosPurchaseReceipt::with('lines')->findOrFail($receipt));
+        return response()->json(PosPurchaseReceipt::with(['lines', 'reversal'])->findOrFail($receipt));
     }
 
     public function store(Request $request): JsonResponse
@@ -120,7 +120,7 @@ class PosPurchaseReceiptController extends Controller
 
             if ($invoiceKey !== null) {
                 $duplicate = PosPurchaseReceipt::query()->where('supplier_id', $supplier->id)
-                    ->where('invoice_key', $invoiceKey)->where('id', '!=', $receipt->id)
+                    ->where('invoice_key', $invoiceKey)->whereNull('reversed_at')->where('id', '!=', $receipt->id)
                     ->orderBy('id')->lockForUpdate()->first(['id']);
                 if ($duplicate !== null) {
                     throw new HttpResponseException(response()->json([

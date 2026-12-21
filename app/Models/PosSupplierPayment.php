@@ -11,4 +11,8 @@ class PosSupplierPayment extends Model
     protected $hidden = ['request_id', 'user_id'];
 
     protected $casts = ['amount_minor' => 'integer', 'cash_session_id' => 'integer', 'posted_at' => 'immutable_datetime'];
+    public function reversal(): \Illuminate\Database\Eloquent\Relations\HasOne
+    {
+        return $this->hasOne(PosSupplierCorrection::class, 'payment_id');
+    }
 }

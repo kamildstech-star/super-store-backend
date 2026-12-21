@@ -20,6 +20,7 @@ use App\Http\Controllers\PosReportExportController;
 use App\Http\Controllers\PosSettingsController;
 use App\Http\Controllers\PosProductImageController;
 use App\Http\Controllers\PosSupplierPaymentController;
+use App\Http\Controllers\PosSupplierCorrectionController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', fn () => response()->json(['service' => 'Super Store POS API']));
@@ -48,6 +49,8 @@ Route::prefix('api/pos')->group(function (): void {
         Route::post('/purchases', [PosPurchaseReceiptController::class, 'store']);
         Route::get('/purchases/{receipt}/payments', [PosSupplierPaymentController::class, 'index'])->whereNumber('receipt');
         Route::post('/purchases/{receipt}/payments', [PosSupplierPaymentController::class, 'store'])->whereNumber('receipt');
+        Route::post('/purchases/{receipt}/reverse', [PosSupplierCorrectionController::class, 'receipt'])->whereNumber('receipt');
+        Route::post('/purchases/{receipt}/payments/{payment}/reverse', [PosSupplierCorrectionController::class, 'payment'])->whereNumber(['receipt', 'payment']);
         Route::post('/purchases/{receipt}/reconcile', [PosSupplierPaymentController::class, 'reconcile'])->whereNumber('receipt');
         Route::get('/suppliers/{supplier}/payments', [PosSupplierPaymentController::class, 'supplier'])->whereNumber('supplier');
         Route::get('/inventory', [PosInventoryController::class, 'index']);

@@ -64,6 +64,39 @@ final class PosInventory
         ] + $links);
     }
 
+    // Undo only the most recent stock event for this product and preserve the original valuation.
+    // A mixed weighted-average pool cannot subtract the original invoice cost after later movements.
+    // The caller holds the product lock and an open transaction.
+    public static function reversePurchase(PosProduct $product, PosStockMovement $original, User $actor, string $reason): void
+    {
+        $remaining = $product->stock_milli - $original->delta_milli;
+        if ($remaining < 0 || $remaining < (int) $product->reserved_milli) {
+            throw ValidationException::withMessages(['lines' => "Not enough unreserved stock to reverse {$product->name}."]);
+        }
+        if ($original->cost_revision_after === null || (int) $product->cost_revision !== $original->cost_revision_after
+            || $original->cost_minor === null || $original->balance_milli !== $product->stock_milli
+            || $original->stock_value_after_minor !== $product->stock_value_minor) {
+            throw ValidationException::withMessages(['lines' => "Stock or its valuation changed after this receipt for {$product->name}. Reversal cannot safely change its cost."]);
+        }
+        self::checkPrecision($product, -$original->delta_milli);
+        $value = $remaining === 0 ? 0 : ($product->stock_value_minor === null ? null : $product->stock_value_minor - $original->cost_minor);
+        if ($value !== null && $value < 0) {
+            throw ValidationException::withMessages(['lines' => "The original stock value cannot be restored for {$product->name}."]);
+        }
+        $revision = $product->cost_revision + 1;
+        $product->forceFill(['stock_milli' => $remaining, 'stock_value_minor' => $value, 'cost_revision' => $revision])->save();
+
+        PosStockMovement::create([
+            'product_id' => $product->id, 'user_id' => $actor->id, 'actor' => $actor->name,
+            'type' => 'receipt_reversal', 'delta_milli' => -$original->delta_milli,
+            'balance_milli' => $remaining, 'reason' => $reason,
+            'supplier_id' => $original->supplier_id, 'supplier_name' => $original->supplier_name,
+            'purchase_receipt_id' => $original->purchase_receipt_id,
+            'cost_minor' => $original->cost_minor, 'stock_value_after_minor' => $value,
+            'cost_revision_after' => $revision,
+        ]);
+    }
+
     // Establish a verified value for the existing counted quantity without changing stock or cash.
     public static function initializeValue(PosProduct $product, User $actor, int $value, string $reason, string $requestId): PosStockMovement
     {
