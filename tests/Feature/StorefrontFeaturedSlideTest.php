@@ -43,7 +43,9 @@ class StorefrontFeaturedSlideTest extends TestCase
         $this->postJson(self::STAFF, [])->assertUnauthorized();
         $this->getJson(self::PUBLIC_LIST)->assertOk()->assertExactJson(['slides' => []]);
 
-        $this->actingAs(User::factory()->create());
+        $this->actingAs(User::query()->create([
+            'name' => 'Test Operator', 'email' => 'featured-slides@example.test', 'password' => 'fixture-only',
+        ]));
 
         $data = ['name' => 'Rice', 'position' => '20', 'active' => '1'];
         $rice = $this->post(self::STAFF, $data + ['image' => $this->photo()], ['Accept' => 'application/json'])
@@ -80,7 +82,9 @@ class StorefrontFeaturedSlideTest extends TestCase
 
     public function test_rejects_missing_or_non_raster_image_and_caps_slide_count(): void
     {
-        $this->actingAs(User::factory()->create());
+        $this->actingAs(User::query()->create([
+            'name' => 'Test Operator', 'email' => 'featured-slides@example.test', 'password' => 'fixture-only',
+        ]));
         $input = ['name' => 'Sample', 'position' => '1', 'active' => '1'];
         $this->postJson(self::STAFF, $input)->assertUnprocessable()->assertJsonValidationErrors('image');
         $svg = UploadedFile::fake()->createWithContent('bad.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>');
