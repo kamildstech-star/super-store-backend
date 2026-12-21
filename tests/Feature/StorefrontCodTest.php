@@ -240,6 +240,59 @@ class StorefrontCodTest extends TestCase
         $this->assertDatabaseCount('pos_orders', 0);
     }
 
+    public function test_storefront_reservations_change_inventory_availability_and_alerts_until_cancelled(): void
+    {
+        $this->enable();
+        $product = $this->item();
+        PosProduct::query()->whereKeyNot($product->id)->update(['stock_milli' => 10000, 'low_stock_milli' => 0]);
+        $product->forceFill(['stock_milli' => 2000, 'low_stock_milli' => 1000])->save();
+        $staff = User::create(['name' => 'Inventory Manager', 'email' => 'inventory-alerts@example.test', 'password' => 'staff-only-secret']);
+        $token = $this->shop('inventory-buyer');
+
+        $place = function () use ($token, $product): string {
+            $quote = $this->quote($token, $product);
+            $reference = $this->postJson('/api/store/orders', [
+                'attempt_id' => (string) Str::uuid(), 'quote_token' => $quote['quote_token'],
+            ])->assertCreated()->json('order.reference');
+            $this->flushHeaders();
+
+            return $reference;
+        };
+        $assertAvailability = function (int $reserved, int $available, int $alertCount, int $outCount) use ($product, $staff): void {
+            $this->actingAs($staff);
+            $inventory = '/api/pos/inventory?q='.urlencode($product->sku).'&status=active';
+            $this->getJson($inventory)->assertOk()
+                ->assertJsonPath('data.0.id', $product->id)
+                ->assertJsonPath('data.0.stock_milli', 2000)
+                ->assertJsonPath('data.0.reserved_milli', $reserved)
+                ->assertJsonPath('data.0.available_milli', $available);
+            $this->getJson($inventory.'&low_stock=1')->assertOk()->assertJsonPath('meta.total', $alertCount);
+            $this->getJson('/api/pos/inventory/alerts')->assertOk()
+                ->assertExactJson(['alert_count' => $alertCount, 'out_of_stock_count' => $outCount]);
+            $catalog = $this->getJson('/api/pos/catalog')->assertOk()->json('products');
+            $this->assertSame($available, array_column($catalog, 'stock_milli', 'sku')[$product->sku]);
+        };
+
+        $assertAvailability(0, 2000, 0, 0);
+        $first = $place();
+        $assertAvailability(1000, 1000, 1, 0);
+        $second = $place();
+        $assertAvailability(2000, 0, 1, 1);
+
+        $this->deleteJson('/api/pos/management/products/'.$product->id)->assertJsonValidationErrors('is_active');
+        $cancel = ['status' => 'cancelled', 'reason' => 'Inventory availability test'];
+        $this->postJson('/api/pos/online-orders/'.$first.'/status', $cancel)->assertOk();
+        $assertAvailability(1000, 1000, 1, 0);
+        $this->postJson('/api/pos/online-orders/'.$second.'/status', $cancel)->assertOk();
+        $assertAvailability(0, 2000, 0, 0);
+
+        $this->deleteJson('/api/pos/management/products/'.$product->id)->assertNoContent();
+        $this->getJson('/api/pos/inventory?q='.urlencode($product->sku).'&status=archived')->assertOk()
+            ->assertJsonPath('data.0.stock_milli', 2000)->assertJsonPath('data.0.is_active', false);
+        $this->getJson('/api/pos/inventory/alerts')->assertOk()
+            ->assertExactJson(['alert_count' => 0, 'out_of_stock_count' => 0]);
+    }
+
     public function test_storefront_fulfillment_cancels_once_and_rejects_late_confirmation(): void
     {
         $this->enable();

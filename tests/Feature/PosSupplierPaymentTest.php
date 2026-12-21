@@ -180,4 +180,94 @@ class PosSupplierPaymentTest extends TestCase
         $this->travelBack();
     }
 
+
+    public function test_supplier_corrections_reverse_payment_and_receipt_once_without_overwriting_history(): void
+    {
+        $this->seed();
+        $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
+        $product->forceFill(['stock_milli' => 1000, 'stock_value_minor' => 700, 'cost_revision' => 10])->save();
+        $supplier = PosSupplier::create(['name' => 'Reversal fixture']);
+        $actor = User::create(['name' => 'Fixture manager', 'email' => 'supplier-correction@example.test', 'password' => 'fixture-password']);
+        $this->actingAs($actor);
+        $root = '/api/pos/purchases';
+        $drawer = '/api/pos/cash-drawer';
+        $shift = $this->postJson($drawer.'/open', ['request_id' => (string) Str::uuid(), 'opening_minor' => 5000])->assertCreated()->json();
+        $receive = [
+            'request_id' => (string) Str::uuid(), 'supplier_id' => $supplier->id, 'invoice_reference' => 'CORRECTION-01',
+            'lines' => [['product_id' => $product->id, 'unit_id' => $product->unit_id, 'quantity_milli' => 2000, 'unit_cost_minor' => 1500]],
+            'payment' => ['source' => 'drawer', 'cash_session_id' => $shift['id'], 'amount_minor' => 1500],
+        ];
+        $purchase = $this->postJson($root, $receive)->assertCreated()->json();
+        $receipt = $root.'/'.$purchase['id'];
+        $payment = $this->getJson($receipt.'/payments')->assertOk()->json('data.0.id');
+        $this->getJson($drawer)->assertJsonPath('active.expected_minor', '3500');
+        $this->assertSame(3700, $product->fresh()->stock_value_minor);
+
+        $reverse = ['request_id' => (string) Str::uuid(), 'reason' => 'Duplicate receiving entry', 'confirmed' => true];
+        $this->postJson($receipt.'/reverse', $reverse)->assertConflict();
+
+        $undoPayment = ['request_id' => (string) Str::uuid(), 'reason' => 'Original cash was not handed over',
+            'confirmed' => true, 'cash_session_id' => $shift['id']];
+        $paymentPath = $receipt.'/payments/'.$payment.'/reverse';
+        $this->postJson($paymentPath, array_replace($undoPayment, ['confirmed' => false]))->assertUnprocessable();
+        $this->postJson($paymentPath, array_replace($undoPayment, ['cash_session_id' => $shift['id'] + 1]))->assertConflict();
+        $correction = $this->postJson($paymentPath, $undoPayment)->assertCreated()
+            ->assertJsonPath('payment_id', $payment)->assertJsonPath('actor', $actor->name)->json('id');
+        $this->postJson($paymentPath, $undoPayment)->assertOk()->assertJsonPath('id', $correction);
+        $this->postJson($paymentPath, array_replace($undoPayment, ['reason' => 'Different request']))->assertConflict();
+        $this->postJson($paymentPath, array_replace($undoPayment, ['request_id' => (string) Str::uuid()]))->assertConflict();
+        $this->getJson($drawer)->assertJsonPath('active.expected_minor', '5000')->assertJsonPath('active.cash_in_minor', '1500');
+        $this->getJson($receipt)->assertJsonPath('balance_minor', 3000);
+        $this->getJson($receipt.'/payments')->assertJsonPath('data.0.amount_minor', 1500)->assertJsonPath('data.0.reversal.id', $correction);
+        $this->assertDatabaseCount('pos_cash_movements', 2);
+
+        $product->forceFill(['reserved_milli' => 2000])->save();
+        $this->postJson($receipt.'/reverse', $reverse)->assertUnprocessable()->assertJsonValidationErrors('lines');
+        $this->assertSame(3000, $product->fresh()->stock_milli);
+        $this->assertDatabaseCount('pos_supplier_corrections', 1);
+        $product->forceFill(['reserved_milli' => 0])->save();
+
+        $void = $this->postJson($receipt.'/reverse', $reverse)->assertCreated()->assertJsonPath('amount_minor', 3000)->json('id');
+        $this->postJson($receipt.'/reverse', $reverse)->assertOk()->assertJsonPath('id', $void);
+        $this->getJson($receipt)->assertJsonPath('payment_status', 'reversed')->assertJsonPath('total_minor', 3000)
+            ->assertJsonPath('balance_minor', 0)->assertJsonPath('reversal.id', $void);
+        $this->getJson('/api/pos/suppliers/'.$supplier->id.'/payments')->assertJsonPath('summary.balance_minor', '0');
+        $this->getJson('/api/pos/management/suppliers?q=Reversal')->assertJsonPath('data.0.supplier_balance_minor', '0');
+        $this->assertSame(1000, $product->fresh()->stock_milli);
+        $this->assertSame(700, $product->fresh()->stock_value_minor);
+        $this->assertDatabaseHas('pos_stock_movements', [
+            'purchase_receipt_id' => $purchase['id'], 'type' => 'receipt_reversal', 'delta_milli' => -2000, 'cost_minor' => 3000,
+        ]);
+        $this->assertDatabaseCount('pos_supplier_corrections', 2);
+        $this->postJson($receipt.'/payments', ['request_id' => (string) Str::uuid(), 'source' => 'external', 'amount_minor' => 1])->assertConflict();
+        unset($receive['payment']);
+        $this->postJson($root, array_replace($receive, ['request_id' => (string) Str::uuid()]))->assertCreated();
+    }
+
+    public function test_supplier_corrections_do_not_rewrite_older_stock_cost_or_move_external_cash(): void
+    {
+        $this->seed();
+        $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
+        $supplier = PosSupplier::create(['name' => 'Supplier history fixture']);
+        $actor = User::create(['name' => 'Fixture manager', 'email' => 'supplier-history@example.test', 'password' => 'fixture-password']);
+        $this->actingAs($actor);
+        $root = '/api/pos/purchases';
+        $receive = fn () => [
+            'request_id' => (string) Str::uuid(), 'supplier_id' => $supplier->id,
+            'lines' => [['product_id' => $product->id, 'unit_id' => $product->unit_id, 'quantity_milli' => 1000, 'unit_cost_minor' => 1500]],
+        ];
+        $old = $this->postJson($root, $receive() + ['payment' => ['source' => 'external', 'amount_minor' => 1000]])->assertCreated()->json('id');
+        $new = $this->postJson($root, $receive())->assertCreated()->json('id');
+        $payment = $this->getJson($root.'/'.$old.'/payments')->json('data.0.id');
+        $reverse = fn () => ['request_id' => (string) Str::uuid(), 'reason' => 'Fixture correction', 'confirmed' => true];
+        $paymentPath = $root.'/'.$old.'/payments/'.$payment.'/reverse';
+        $this->postJson($paymentPath, $reverse() + ['cash_session_id' => 1])->assertUnprocessable();
+        $this->postJson($paymentPath, $reverse())->assertCreated()->assertJsonPath('cash_movement_id', null);
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+        $this->postJson($root.'/'.$old.'/reverse', $reverse())->assertUnprocessable()->assertJsonValidationErrors('lines');
+        $this->assertSame(2000, $product->fresh()->stock_milli);
+        $this->getJson($root.'/'.$old)->assertJsonPath('payment_status', 'unpaid')->assertJsonPath('balance_minor', 1500);
+        $this->getJson($root.'/'.$new)->assertJsonPath('balance_minor', 1500);
+    }
+
 }

@@ -20,6 +20,7 @@ use App\Http\Controllers\PosReportExportController;
 use App\Http\Controllers\PosSettingsController;
 use App\Http\Controllers\PosProductImageController;
 use App\Http\Controllers\PosSupplierPaymentController;
+use App\Http\Controllers\PosSupplierCorrectionController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', fn () => response()->json(['service' => 'Super Store POS API']));
@@ -48,6 +49,8 @@ Route::prefix('api/pos')->group(function (): void {
         Route::post('/purchases', [PosPurchaseReceiptController::class, 'store']);
         Route::get('/purchases/{receipt}/payments', [PosSupplierPaymentController::class, 'index'])->whereNumber('receipt');
         Route::post('/purchases/{receipt}/payments', [PosSupplierPaymentController::class, 'store'])->whereNumber('receipt');
+        Route::post('/purchases/{receipt}/reverse', [PosSupplierCorrectionController::class, 'receipt'])->whereNumber('receipt');
+        Route::post('/purchases/{receipt}/payments/{payment}/reverse', [PosSupplierCorrectionController::class, 'payment'])->whereNumber(['receipt', 'payment']);
         Route::post('/purchases/{receipt}/reconcile', [PosSupplierPaymentController::class, 'reconcile'])->whereNumber('receipt');
         Route::get('/suppliers/{supplier}/payments', [PosSupplierPaymentController::class, 'supplier'])->whereNumber('supplier');
         Route::get('/inventory', [PosInventoryController::class, 'index']);
@@ -58,7 +61,7 @@ Route::prefix('api/pos')->group(function (): void {
         Route::get('/khata/{customer}/entries/{uuid}', [PosKhataController::class, 'status'])->whereNumber('customer')->whereUuid('uuid');
         Route::post('/khata/{customer}/entries', [PosKhataController::class, 'store'])->whereNumber('customer');
         Route::get('/reports/sales', PosSalesReportController::class);
-        Route::get('/reports/export/{kind}', PosReportExportController::class)->whereIn('kind', ['sales', 'refunds', 'drawer-closings']);
+        Route::get('/reports/export/{kind}', PosReportExportController::class)->whereIn('kind', ['sales', 'refunds', 'drawer-closings', 'price-changes']);
         Route::get('/orders/{order}/return-options', [PosRefundController::class, 'options'])->whereNumber('order');
         Route::get('/orders/{order}/refunds', [PosRefundController::class, 'index'])->whereNumber('order');
         Route::post('/orders/{order}/refund-preview', [PosRefundController::class, 'preview'])->whereNumber('order');

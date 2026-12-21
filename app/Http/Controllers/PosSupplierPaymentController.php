@@ -20,7 +20,7 @@ class PosSupplierPaymentController extends Controller
     {
         PosPurchaseReceipt::findOrFail($receipt);
 
-        return PosListing::response(PosSupplierPayment::where('receipt_id', $receipt)->orderByDesc('id'), PosListing::filters($request))
+        return PosListing::response(PosSupplierPayment::with('reversal')->where('receipt_id', $receipt)->orderByDesc('id'), PosListing::filters($request))
             ->header('Cache-Control', 'no-store');
     }
 
@@ -28,15 +28,15 @@ class PosSupplierPaymentController extends Controller
     {
         $record = PosSupplier::findOrFail($supplier);
         $receipts = PosPurchaseReceipt::where('supplier_id', $supplier);
-        $tracked = (clone $receipts)->where('payment_tracking', true);
+        $tracked = (clone $receipts)->where('payment_tracking', true)->whereNull('reversed_at');
         $summary = $tracked->selectRaw('COUNT(*) AS receipt_count, SUM(total_minor) AS total_minor, SUM(paid_minor) AS paid_minor, SUM(total_minor - paid_minor) AS balance_minor')->first();
-        $response = PosListing::response(PosSupplierPayment::whereIn('receipt_id', $receipts->select('id'))->orderByDesc('id'), PosListing::filters($request));
+        $response = PosListing::response(PosSupplierPayment::with('reversal')->whereIn('receipt_id', $receipts->select('id'))->orderByDesc('id'), PosListing::filters($request));
 
         return response()->json([
             'supplier' => $record->only(['id', 'name']),
             'summary' => [
                 'tracked_receipts' => (int) $summary->receipt_count,
-                'untracked_receipts' => PosPurchaseReceipt::where('supplier_id', $supplier)->where('payment_tracking', false)->count(),
+                'untracked_receipts' => PosPurchaseReceipt::where('supplier_id', $supplier)->where('payment_tracking', false)->whereNull('reversed_at')->count(),
                 'total_minor' => (string) ($summary->getRawOriginal('total_minor') ?? '0'),
                 'paid_minor' => (string) ($summary->getRawOriginal('paid_minor') ?? '0'),
                 'balance_minor' => (string) ($summary->getRawOriginal('balance_minor') ?? '0'),
@@ -78,7 +78,7 @@ class PosSupplierPaymentController extends Controller
                 return response()->json($past);
             }
 
-            abort_if($saved->payment_tracking || $saved->paid_minor !== 0 || $payments->exists(), 409,
+            abort_if($saved->reversed_at !== null || $saved->payment_tracking || $saved->paid_minor !== 0 || $payments->exists(), 409,
                 'This receipt already has payment tracking. Reload it before entering anything else.');
 
             if ($historical['evidence_as_of'] < $saved->created_at->timezone(PosOrderNumber::TIMEZONE)->toDateString()) {

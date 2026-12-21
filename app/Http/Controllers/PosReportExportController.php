@@ -26,6 +26,7 @@ final class PosReportExportController extends Controller
                     'sales' => $this->sales($range),
                     'refunds' => $this->refunds($range),
                     'drawer-closings' => $this->drawerClosings($range),
+                    'price-changes' => $this->priceChanges($range),
                 };
                 foreach ($rows as $row) {
                     fputcsv($stream, $row, ',', '"', '', "\r\n");
@@ -121,6 +122,35 @@ final class PosReportExportController extends Controller
                 self::pkr($shift->cash_in_minor), self::pkr($shift->cash_out_minor), self::pkr($shift->expected_minor),
                 self::pkr($shift->counted_minor), self::pkr($shift->variance_minor),
             ];
+        }
+    }
+
+    private function priceChanges(PosReportRange $range): iterable
+    {
+        yield [
+            'Order ID', 'Order reference', 'Order business date (PKT)', 'Finalized at (PKT)',
+            'SKU', 'Product', 'Quantity', 'Catalog unit price at entry (PKR)', 'Applied unit price (PKR)',
+            'Unit price change (PKR)', 'Explicit discount (%)', 'Price change recorded by', 'Reason', 'Classification',
+        ];
+        // No backfill: only lines that actually recorded a price audit are exported.
+        $orders = PosOrder::query()->where('finalized_at', '>=', $range->utcStart())
+            ->where('finalized_at', '<', $range->utcEnd())
+            ->select(['id', 'business_date', 'daily_number', 'finalized_at', 'lines'])->lazyById(250);
+        foreach ($orders as $order) {
+            foreach ($order->lines as $line) {
+                $audit = $line['price_audit'] ?? null;
+                if ($audit === null) {
+                    continue;
+                }
+                yield [
+                    $order->id, $order->reference, $order->business_date ?? '', self::pkt($order->finalized_at),
+                    self::text($line['sku']), self::text($line['name']), (string) $line['qty'],
+                    self::pkr($audit['catalog_price_minor']), self::pkr($audit['applied_price_minor']),
+                    self::pkr($audit['applied_price_minor'] - $audit['catalog_price_minor']), (string) $line['discount'],
+                    self::text($audit['actor']), self::text($audit['reason']),
+                    $audit['kind'] === 'manual' ? 'Manual override' : 'Unclassified price difference',
+                ];
+            }
         }
     }
 
