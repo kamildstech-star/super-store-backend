@@ -536,4 +536,51 @@ class StorefrontCodTest extends TestCase
         $this->getJson('/api/store/orders/'.$id)->assertJsonPath('order.address.area', 'Fixture Area')->assertJsonPath('order.delivery_fee_minor', 5000);
         $this->assertDatabaseCount('pos_online_stock_holds', 1);
     }
+
+    public function test_storefront_release_rehearsal_last_pack_reaches_courier_settlement(): void
+    {
+        $this->enable();
+        $product = $this->item();
+        $buyer = $this->shop();
+        $quote = $this->quote($buyer, $product);
+        $request = ['attempt_id' => (string) Str::uuid(), 'quote_token' => $quote['quote_token']];
+        $reference = $this->postJson('/api/store/orders', $request)->assertCreated()
+            ->assertJsonPath('order.total_minor', 29000)->json('order.reference');
+        $this->postJson('/api/store/orders', $request)->assertOk()->assertJsonPath('order.reference', $reference);
+        $this->assertDatabaseCount('store_orders', 1);
+        $this->assertDatabaseHas('pos_products', ['id' => $product->id, 'stock_milli' => 1000, 'reserved_milli' => 1000]);
+
+        $this->flushHeaders();
+        $this->actingAs(User::create(['name' => 'QA manager', 'email' => 'qa-manager@example.test', 'password' => 'fixture-manager-only']));
+        $path = '/api/pos/online-orders/'.$reference;
+        $sale = ['request_id' => (string) Str::uuid(), 'payment_method' => 'cash', 'cash_received_minor' => 24000,
+            'lines' => [['sku' => $product->sku, 'qty' => 1, 'price_minor' => 24000, 'discount' => 0]]];
+        $this->postJson('/api/pos/checkout', $sale)->assertUnprocessable()->assertJsonValidationErrors('quantity');
+        $this->getJson('/api/pos/online-orders?status=pending&reference='.substr($reference, 0, 8))
+            ->assertOk()->assertJsonPath('data.0.reference', $reference);
+        foreach (['confirmed', 'packed'] as $status) {
+            $this->postJson($path.'/status', ['status' => $status])->assertOk()->assertJsonPath('order.status', $status);
+        }
+        $this->assertDatabaseHas('pos_products', ['id' => $product->id, 'stock_milli' => 1000, 'reserved_milli' => 1000]);
+        $dispatch = ['status' => 'dispatched', 'courier' => 'QA courier', 'tracking_reference' => 'STAGING-ONLY-42'];
+        $this->postJson($path.'/status', $dispatch)->assertOk();
+        $this->postJson($path.'/status', $dispatch)->assertOk();
+        $this->assertDatabaseHas('pos_products', ['id' => $product->id, 'stock_milli' => 0, 'reserved_milli' => 0]);
+        $this->assertSame(1, DB::table('pos_stock_movements')->where('store_order_id', $reference)->count());
+        $this->postJson($path.'/status', ['status' => 'delivered'])->assertOk()->assertJsonPath('order.status', 'delivered');
+        $this->postJson($path.'/resolutions/collection', ['collected_minor' => 29000])->assertOk();
+        $remittance = ['reference' => 'QA-REMIT-1', 'cash_minor' => 28000, 'fee_minor' => 1000, 'tax_minor' => 0];
+        foreach ([1, 2] as $_retry) {
+            $this->postJson($path.'/resolutions/settlement', $remittance)->assertOk()
+                ->assertJsonPath('order.resolution.cod.received_minor', 28000)
+                ->assertJsonPath('order.resolution.cod.fee_minor', 1000)
+                ->assertJsonPath('order.resolution.cod.due_minor', 0);
+        }
+        $this->assertDatabaseCount('store_order_resolutions', 2);
+        $this->assertDatabaseCount('pos_orders', 0);
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+        $this->withToken($buyer)->getJson('/api/store/orders/'.$reference)->assertOk()
+            ->assertJsonPath('order.status', 'delivered')->assertJsonPath('order.shipment.tracking_reference', 'STAGING-ONLY-42');
+        fwrite(STDOUT, "\n[QA] One pack, one order, one dispatch movement; PKR 290 collected, 280 received, 10 fee, 0 due; counter cash untouched.\n");
+    }
 }

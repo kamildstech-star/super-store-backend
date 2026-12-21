@@ -140,4 +140,51 @@ final class StorefrontPasswordResetTest extends TestCase
         $this->artisan('storefront:expire')->assertSuccessful();
         $this->assertDatabaseCount('store_customer_password_resets', 0);
     }
+
+    public function test_storefront_password_reset_delivers_over_real_loopback_smtp_and_can_be_used_once(): void
+    {
+        $capture = tempnam(sys_get_temp_dir(), 'storefront-smtp-');
+        $this->assertNotFalse($capture);
+        $pipes = [];
+        $process = proc_open([PHP_BINARY, base_path('tests/Fixtures/qa-smtp-receiver.php'), $capture], [
+            0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'],
+        ], $pipes);
+        $this->assertIsResource($process);
+        try {
+            $port = (int) trim((string) fgets($pipes[1]));
+            $this->assertGreaterThan(0, $port, 'Loopback SMTP listener did not start');
+            config([
+                'storefront.checkout_enabled' => true,
+                'storefront.password_reset_enabled' => true,
+                'storefront.password_reset_origin' => 'https://staging.example.test',
+                'mail.mailers.smtp.scheme' => 'smtp', 'mail.mailers.smtp.url' => null,
+                'mail.mailers.smtp.host' => '127.0.0.1', 'mail.mailers.smtp.port' => $port,
+                'mail.mailers.smtp.username' => null, 'mail.mailers.smtp.password' => null,
+                'mail.mailers.smtp.timeout' => 5,
+                'mail.from.address' => 'shop-qa@example.test',
+            ]);
+            $this->signup();
+            $this->postJson(self::FORGOT, ['email' => self::EMAIL])->assertAccepted();
+            $this->assertDatabaseCount('jobs', 1);
+            $this->assertSame('', file_get_contents($capture));
+            $this->artisan('queue:work', ['connection' => 'database', '--queue' => SendStoreCustomerPasswordReset::QUEUE, '--once' => true])->assertSuccessful();
+            $this->assertDatabaseCount('jobs', 0);
+            $mail = (string) file_get_contents($capture);
+            // Never print captured mail or the reset link to CI logs.
+            $this->assertTrue(str_contains($mail, 'RECIPIENT:'.self::EMAIL), 'Expected test inbox did not receive the message');
+            $this->assertTrue(str_contains($mail, 'Reset your Market Select password'), 'Reset subject was missing');
+            $decoded = quoted_printable_decode($mail);
+            $found = preg_match('~https://staging\.example\.test/reset-password#token=([0-9a-f]{64})~', $decoded, $matches);
+            $this->assertSame(1, $found, 'Reset link was missing or malformed');
+            $this->apply($matches[1])->assertOk();
+            $this->apply($matches[1])->assertUnprocessable();
+            $this->postJson('/api/store/customer/login', ['email' => self::EMAIL, 'password' => self::NEW])->assertOk();
+            fwrite(STDOUT, "\n[QA] Queued reset reached the private SMTP inbox; link worked once and the new password signed in.\n");
+        } finally {
+            foreach ($pipes as $pipe) fclose($pipe);
+            proc_terminate($process);
+            proc_close($process);
+            unlink($capture);
+        }
+    }
 }
