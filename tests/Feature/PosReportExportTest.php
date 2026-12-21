@@ -56,6 +56,55 @@ class PosReportExportTest extends TestCase
         return $rows;
     }
 
+    public function test_manual_price_audit_survives_catalog_changes_and_uses_a_separate_csv(): void
+    {
+        $this->seed();
+        $this->travelTo(now()->parse('2026-11-27 17:00:00', 'UTC'));
+        $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
+        $product->forceFill(['price_minor' => 100000])->save();
+        $operator = User::create(['name' => 'Price operator', 'email' => 'price@example.test', 'password' => 'sample-password']);
+        $closer = User::create(['name' => 'Checkout operator', 'email' => 'checkout@example.test', 'password' => 'sample-password']);
+        $lines = [[
+            'sku' => $product->sku, 'qty' => 1, 'price_minor' => 80000, 'discount' => 10,
+            'price_override_reason' => '= Shelf price correction',
+        ]];
+        $draft = $this->actingAs($operator)->postJson('/api/pos/orders', [
+            'request_id' => (string) Str::uuid(), 'lines' => $lines,
+        ])->assertCreated()->assertJsonPath('lines.0.price_audit.catalog_price_minor', 100000)
+            ->assertJsonPath('lines.0.price_audit.actor_id', $operator->id)->json();
+
+        $product->forceFill(['price_minor' => 120000])->save();
+        $shift = $this->actingAs($closer)->postJson('/api/pos/cash-drawer/open', [
+            'request_id' => (string) Str::uuid(), 'opening_minor' => 0,
+        ])->assertCreated()->json('id');
+        $payload = [
+            'checkout_id' => (string) Str::uuid(), 'revision' => $draft['revision'], 'payment_method' => 'cash',
+            'cash_session_id' => $shift, 'cash_received_minor' => 75000, 'lines' => $lines,
+        ];
+        $checkout = '/api/pos/orders/'.$draft['id'].'/checkout';
+        $this->postJson($checkout, $payload)->assertOk()
+            ->assertJsonPath('lines.0.price_audit', $draft['lines'][0]['price_audit'])
+            ->assertJsonPath('change_minor', 3000);
+        $this->postJson($checkout, $payload)->assertOk();
+        $payload['lines'][0]['price_override_reason'] = 'A different reason';
+        $this->postJson($checkout, $payload)->assertConflict();
+
+        $export = $this->rows($this->csv('price-changes'));
+        $this->assertCount(1, $export);
+        $this->assertSame('1000.00', $export[0]['Catalog unit price at entry (PKR)']);
+        $this->assertSame('800.00', $export[0]['Applied unit price (PKR)']);
+        $this->assertSame('-200.00', $export[0]['Unit price change (PKR)']);
+        $this->assertSame('10', $export[0]['Explicit discount (%)']);
+        $this->assertSame('Price operator', $export[0]['Price change recorded by']);
+        $this->assertSame("'= Shelf price correction", $export[0]['Reason']);
+        $this->assertSame('Manual override', $export[0]['Classification']);
+        $this->assertSame([], $this->rows($this->csv('price-changes', 'period=yesterday')));
+        $this->getJson('/api/pos/reports/sales')->assertOk()
+            ->assertJsonPath('summary.gross_minor', '80000')
+            ->assertJsonPath('summary.discount_minor', '8000')
+            ->assertJsonPath('summary.net_sales_minor', '72000');
+    }
+
     public function test_exports_use_event_dates_and_keep_whole_shift_totals(): void
     {
         $this->seed();

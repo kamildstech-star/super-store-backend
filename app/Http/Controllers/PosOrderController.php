@@ -72,7 +72,7 @@ class PosOrderController extends Controller
                     : $this->submissionConflict($existing);
             }
 
-            $order = new PosOrder($identity + ['cashier' => $request->user()->name] + $this->orderAttributes($body));
+            $order = new PosOrder($identity + ['cashier' => $request->user()->name] + $this->orderAttributes($body, $request->user()));
             PosOrderNumber::assign($order);
             $order->forceFill(['request_fingerprint' => $fingerprint])->save();
 
@@ -84,7 +84,7 @@ class PosOrderController extends Controller
     {
         $body = $request->validate(['revision' => ['required', 'string', 'size:64'], 'update_id' => ['sometimes', 'required', 'uuid']] + $this->orderRules());
 
-        return DB::transaction(function () use ($body, $order): JsonResponse {
+        return DB::transaction(function () use ($request, $body, $order): JsonResponse {
             $saved = PosOrder::query()->lockForUpdate()->findOrFail($order);
             if ($saved->finalized_at) {
                 return response()->json(['message' => 'Finalized sales cannot be edited.'], 409);
@@ -99,7 +99,7 @@ class PosOrderController extends Controller
                 return response()->json(['message' => 'This order was changed elsewhere. Open it again to edit the latest version.'], 409);
             }
 
-            $saved->fill($this->orderAttributes($body, $saved))->forceFill([
+            $saved->fill($this->orderAttributes($body, $request->user(), $saved))->forceFill([
                 'update_request_id' => $body['update_id'] ?? null,
                 'update_fingerprint' => isset($body['update_id']) ? $fingerprint : null,
             ])->save();
@@ -168,11 +168,11 @@ class PosOrderController extends Controller
             $cashSession = $creditSale && $received === 0 ? null
                 : PosCashDrawer::requireSession($drawer, isset($body['cash_session_id']) ? (int) $body['cash_session_id'] : null);
             if ($saved === null) {
-                $saved = new PosOrder($identity + ['cashier' => $user->name] + $this->orderAttributes($body));
+                $saved = new PosOrder($identity + ['cashier' => $user->name] + $this->orderAttributes($body, $user));
                 PosOrderNumber::assign($saved);
                 $saved->save();
             }
-            $attributes = $order === null ? ['lines' => $saved->lines, 'total_minor' => $saved->total_minor] : $this->orderAttributes($body, $saved);
+            $attributes = $order === null ? ['lines' => $saved->lines, 'total_minor' => $saved->total_minor] : $this->orderAttributes($body, $user, $saved);
             $total = (int) $attributes['total_minor'];
             if ($creditSale) {
                 $customerId = $order === null ? $saved->customer_id : $attributes['customer_id'];
@@ -236,6 +236,12 @@ class PosOrderController extends Controller
                 $line['sku'], (int) round($line['qty'] * 1000), (int) $line['price_minor'], (int) round($line['discount'] * 100),
             ], $body['lines']),
         ];
+        // Bind the supplied reasons to the retry without changing older clients' fingerprints.
+        foreach ($body['lines'] as $index => $line) {
+            if (($reason = trim($line['price_override_reason'] ?? '')) !== '') {
+                $submission['price_override_reasons'][$index] = $reason;
+            }
+        }
         // Null must not alter fingerprints on orders finalized before drawer tracking.
         if (isset($body['cash_session_id'])) {
             $submission[] = (int) $body['cash_session_id'];
@@ -286,15 +292,16 @@ class PosOrderController extends Controller
             'customer_id' => ['nullable', 'integer', 'min:1'],
             'note' => ['nullable', 'string', 'max:160'],
             'lines' => ['required', 'array', 'list', 'min:1', 'max:100'],
-            'lines.*' => ['required', 'array:sku,qty,price_minor,discount'],
+            'lines.*' => ['required', 'array:sku,qty,price_minor,discount,price_override_reason'],
             'lines.*.sku' => ['required', 'string', 'max:40', 'distinct'],
             'lines.*.qty' => ['required', 'numeric', 'decimal:0,3', 'min:0.001', 'max:9999'],
             'lines.*.price_minor' => ['required', 'integer', 'min:0', 'max:4294967295'],
+            'lines.*.price_override_reason' => ['nullable', 'string', 'max:160'],
             'lines.*.discount' => ['required', 'numeric', 'decimal:0,2', 'min:0', 'max:100'],
         ];
     }
 
-    private function orderAttributes(array $body, ?PosOrder $previous = null): array
+    private function orderAttributes(array $body, User $actor, ?PosOrder $previous = null): array
     {
         $previousBySku = array_column($previous?->lines ?? [], null, 'sku');
         $products = PosProduct::query()->with('unit')->where('is_active', true)
@@ -302,8 +309,11 @@ class PosOrderController extends Controller
         $lines = [];
         foreach ($body['lines'] as $index => $line) {
             $old = $previousBySku[$line['sku']] ?? null;
-            if ($old && (float) $old['qty'] === (float) $line['qty']
-                && (int) $old['price_minor'] === (int) $line['price_minor']
+            $price = (int) $line['price_minor'];
+            $reason = trim($line['price_override_reason'] ?? '');
+            $samePrice = $old && (int) $old['price_minor'] === $price;
+            $sameReason = $reason === '' || $reason === ($old['price_audit']['reason'] ?? '');
+            if ($samePrice && $sameReason && (float) $old['qty'] === (float) $line['qty']
                 && (float) $old['discount'] === (float) $line['discount']) {
                 $lines[] = $old;
 
@@ -319,20 +329,36 @@ class PosOrderController extends Controller
             }
             $discount = (int) round($line['discount'] * 100);
             // Price overrides are allowed in this POS; the server calculates the actual total.
-            $scaledPrice = $qty * (int) $line['price_minor'];
+            $scaledPrice = $qty * $price;
             $factor = 10000 - $discount;
             // Split the division so large orders do not overflow PHP integers.
             $amount = intdiv($scaledPrice, 10000000) * $factor
                 + intdiv(($scaledPrice % 10000000) * $factor + 5000000, 10000000);
-            $lines[] = [
+            $savedLine = [
                 'sku' => $product->sku,
                 'name' => $product->name,
                 'unit' => $product->unit->code,
                 'qty' => $qty / 1000,
-                'price_minor' => (int) $line['price_minor'],
+                'price_minor' => $price,
                 'discount' => $discount / 100,
                 'total_minor' => $amount,
             ];
+            if ($samePrice && $sameReason) {
+                // Quantity or explicit discount edits don't rewrite an earlier price decision.
+                if (isset($old['price_audit'])) {
+                    $savedLine['price_audit'] = $old['price_audit'];
+                }
+            } elseif ($price !== (int) $product->price_minor) {
+                $savedLine['price_audit'] = [
+                    'catalog_price_minor' => (int) $product->price_minor,
+                    'applied_price_minor' => $price,
+                    'actor_id' => $actor->id,
+                    'actor' => $actor->name,
+                    'reason' => $reason === '' ? null : $reason,
+                    'kind' => $reason === '' ? 'unclassified' : 'manual',
+                ];
+            }
+            $lines[] = $savedLine;
         }
 
         return $this->customerAttributes($body, $previous) + Arr::only($body, ['note']) + [
