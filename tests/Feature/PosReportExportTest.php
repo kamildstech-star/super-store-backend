@@ -61,7 +61,7 @@ class PosReportExportTest extends TestCase
         $this->seed();
         $this->travelTo(now()->parse('2026-11-27 17:00:00', 'UTC'));
         $product = PosProduct::where('sku', 'MIN-01')->firstOrFail();
-        $product->forceFill(['price_minor' => 100000])->save();
+        $product->forceFill(['price_minor' => 100000, 'stock_milli' => 1000])->save();
         $operator = User::create(['name' => 'Price operator', 'email' => 'price@example.test', 'password' => 'sample-password']);
         $closer = User::create(['name' => 'Checkout operator', 'email' => 'checkout@example.test', 'password' => 'sample-password']);
         $lines = [[
