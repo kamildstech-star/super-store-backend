@@ -2,7 +2,6 @@
 
 namespace App\Services;
 
-use App\Http\Middleware\StorefrontPreviewOnly;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
@@ -33,8 +32,7 @@ final class StoreCustomerPasswordReset
 
     public static function enabled(): bool
     {
-        return StorefrontPreviewOnly::enabled() && config('storefront.password_reset_enabled') === true
-            && self::origin() !== null
+        return self::origin() !== null
             && config('queue.connections.database.driver') === 'database'
             && config('mail.mailers.smtp.transport') === 'smtp'
             && filter_var(config('mail.from.address'), FILTER_VALIDATE_EMAIL) !== false;
