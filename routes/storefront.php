@@ -19,12 +19,15 @@ Route::prefix('api/store')->group(function (): void {
         'password_reset_enabled' => StoreCustomerPasswordReset::enabled(),
     ])->header('Cache-Control', 'no-store'))->middleware('throttle:120,1,store-checkout-status');
 
+    Route::middleware([\App\Http\Middleware\GuardPosBackupWrites::class, 'cache.headers:private;no_store'])->group(function (): void {
+        Route::post('customer/forgot-password', [StoreCustomerPasswordResetController::class, 'requestLink'])->middleware('throttle:12,1,store-password-mail');
+        Route::post('customer/reset-password', [StoreCustomerPasswordResetController::class, 'reset'])->middleware('throttle:20,1,store-password-reset');
+    });
+
     Route::middleware([\App\Http\Middleware\StorefrontPreviewOnly::class, \App\Http\Middleware\GuardPosBackupWrites::class])->group(function (): void {
         Route::get('customer/session', [\App\Http\Controllers\StorefrontAccountController::class, 'session'])->middleware('throttle:120,1,store-account-reads');
         Route::post('customer/register', [\App\Http\Controllers\StorefrontAccountController::class, 'register'])->middleware('throttle:10,1,store-register');
         Route::post('customer/login', [\App\Http\Controllers\StorefrontAccountController::class, 'login'])->middleware('throttle:15,1,store-login');
-        Route::post('customer/forgot-password', [StoreCustomerPasswordResetController::class, 'requestLink'])->middleware('throttle:12,1,store-password-mail');
-        Route::post('customer/reset-password', [StoreCustomerPasswordResetController::class, 'reset'])->middleware('throttle:20,1,store-password-reset');
         Route::post('customer/logout', [\App\Http\Controllers\StorefrontAccountController::class, 'logout'])->middleware('throttle:60,1,store-account-writes');
         Route::get('customer/wishlist', [\App\Http\Controllers\StorefrontWishlistController::class, 'index'])->middleware('throttle:120,1,store-wishlist-reads');
         Route::put('customer/wishlist/{product}', [\App\Http\Controllers\StorefrontWishlistController::class, 'update'])

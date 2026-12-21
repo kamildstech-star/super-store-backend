@@ -219,12 +219,11 @@ In a **Delivered** order, use **Record courier collection** for actual customer 
 
 ### Rehearse storefront Forgot Password locally
 
-1. Pull the Laravel backend and POS-Store and migrate a disposable local MySQL database. Enable local COD/account preview as above. In Laravel's **local** `.env` add:
+1. Pull the Laravel backend and POS-Store and migrate a disposable local MySQL database. For testing sign-in as well, enable local customer accounts as above. Recovery has no separate feature switch and is independent of COD/account preview. In Laravel's **local** `.env` add:
    ```dotenv
-   STORE_PASSWORD_RESET_ENABLED=true
    STORE_PASSWORD_RESET_ORIGIN=http://localhost:3000
    ```
-   Use the storefront's actual origin (no path). Only HTTPS origins or local/test HTTP loopback are accepted. A loopback link only works from the machine running the storefront.
+   Use the storefront's actual origin (no path). Only HTTPS origins or local/test HTTP loopback are accepted. Set the trusted origin and SMTP configuration in each environment; do not set a production server to local mode. The release guard for sign-in and COD is unchanged. A loopback link only works from the machine running the storefront.
 2. Set Laravel's SMTP settings (`MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM_ADDRESS` and SMTP credentials/TLS as appropriate). For a local mail catcher use its address/port and a synthetic customer; do not copy secrets into Git. Reset messages explicitly use the `smtp` mailer, not the log mailer. The worker and Laravel web server must use the same database and app key.
 3. Run `php artisan config:clear`, restart Laravel, and run `php artisan queue:work database --queue=storefront-passwords --tries=1` in another terminal. On Windows keep that terminal open while testing. Continue running the existing scheduler for token cleanup and inventory hold expiry.
 4. Open **Sign In → Forgot password?**, request a link for your synthetic customer, open it from your own test mailbox or mail catcher, and set a new password. The token expires after 30 minutes, works once, and revokes all previous storefront sessions for that account. It does not touch staff or Khata accounts. A fresh request replaces the earlier link after a two-minute cooldown. The public response does not confirm whether the account exists.
