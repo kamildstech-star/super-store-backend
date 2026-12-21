@@ -14,11 +14,16 @@ use Illuminate\Validation\ValidationException;
 
 class PosInventoryController extends Controller
 {
+    // Match sellableStockMilli(); guard the subtraction for unsigned MySQL columns.
+    private const AVAILABLE_SQL = 'CASE WHEN stock_milli > reserved_milli THEN stock_milli - reserved_milli ELSE 0 END';
+
     public function alerts(): JsonResponse
     {
         // Include zero stock even when the reorder threshold is zero.
-        $counts = PosProduct::query()->where('is_active', true)->whereColumn('stock_milli', '<=', 'low_stock_milli')
-            ->selectRaw('COUNT(*) AS alert_count, SUM(CASE WHEN stock_milli = 0 THEN 1 ELSE 0 END) AS out_of_stock_count')
+        $available = self::AVAILABLE_SQL;
+        $counts = PosProduct::query()->where('is_active', true)
+            ->whereRaw("($available) <= low_stock_milli")
+            ->selectRaw("COUNT(*) AS alert_count, SUM(CASE WHEN ($available) = 0 THEN 1 ELSE 0 END) AS out_of_stock_count")
             ->first();
 
         return response()->json([
@@ -31,8 +36,11 @@ class PosInventoryController extends Controller
     {
         $filters = PosListing::filters($request);
         $request->validate(['low_stock' => ['sometimes', 'boolean'], 'status' => ['sometimes', 'in:active,archived']]);
+        $available = self::AVAILABLE_SQL;
         $products = PosProduct::with('unit:id,code,quantity_precision')
-            ->select(['id', 'sku', 'name', 'internal_code', 'barcode', 'unit_id', 'supplier_id', 'stock_milli', 'low_stock_milli', 'stock_value_minor', 'cost_revision', 'is_active'])
+            ->select(['id', 'sku', 'name', 'internal_code', 'barcode', 'unit_id', 'supplier_id', 'stock_milli', 'reserved_milli', 'low_stock_milli', 'stock_value_minor', 'cost_revision', 'is_active'])
+            ->selectRaw("($available) AS available_milli")
+            ->withCasts(['available_milli' => 'integer'])
             ->orderBy('name')->orderBy('id');
         if (($term = $filters['q'] ?? '') !== '') {
             $products->where(fn ($query) => PosListing::whereContains($query, ['name', 'sku', 'internal_code', 'barcode'], $term));
@@ -41,10 +49,10 @@ class PosInventoryController extends Controller
             $products->where('is_active', $request->input('status') === 'active');
         }
         if ($request->boolean('low_stock')) {
-            $products->whereColumn('stock_milli', '<=', 'low_stock_milli');
+            $products->whereRaw("($available) <= low_stock_milli");
         }
 
-        return PosListing::response($products, $filters);
+        return PosListing::response($products, $filters)->header('Cache-Control', 'no-store');
     }
 
     public function movements(Request $request, int $product): JsonResponse
