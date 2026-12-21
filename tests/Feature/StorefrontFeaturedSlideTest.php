@@ -37,7 +37,7 @@ class StorefrontFeaturedSlideTest extends TestCase
         return UploadedFile::fake()->createWithContent('product.png', $png);
     }
 
-    public function test_staff_manage_slides_and_only_active_ordered_slides_and_images_are_public(): void
+    public function test_storefront_staff_manage_slides_and_only_active_ordered_slides_and_images_are_public(): void
     {
         $this->getJson(self::STAFF)->assertUnauthorized();
         $this->postJson(self::STAFF, [])->assertUnauthorized();
@@ -80,7 +80,7 @@ class StorefrontFeaturedSlideTest extends TestCase
         $this->get(self::STAFF.'/'.$rice['id'].'/image/'.$newKey)->assertNotFound();
     }
 
-    public function test_rejects_missing_or_non_raster_image_and_caps_slide_count(): void
+    public function test_storefront_rejects_missing_or_non_raster_image_and_caps_slide_count(): void
     {
         $this->actingAs(User::query()->create([
             'name' => 'Test Operator', 'email' => 'featured-slides@example.test', 'password' => 'fixture-only',
