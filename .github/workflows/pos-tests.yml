@@ -40,7 +40,7 @@ jobs:
           printf 'APP_KEY=base64:%s\n' "$(php -r 'echo base64_encode(random_bytes(32));')" >> "$GITHUB_ENV"
       - name: Full SQLite suite
         run: vendor/bin/phpunit
-      - name: Udhar and storefront tests on MySQL
+      - name: POS price audit, Udhar, storefront and supplier correction tests on MySQL
         env:
           DB_CONNECTION: mysql
           DB_HOST: 127.0.0.1
@@ -51,6 +51,8 @@ jobs:
         run: |
           vendor/bin/phpunit --filter 'test_(udhar_receipts|credit_checkout|khata_switch)'
           vendor/bin/phpunit --filter test_storefront
+          vendor/bin/phpunit --filter test_manual_price_audit
+          vendor/bin/phpunit --filter test_supplier_corrections
 
 
 
@@ -106,7 +108,8 @@ jobs:
           }
           throw new RuntimeException('Expected legacy MariaDB to reject the old TIMESTAMP definition.');
           PHP
-      - name: Apply migrations and run password reset tests
+      - name: Apply migrations and run password reset and supplier correction tests
         run: |
           export APP_KEY="base64:$(php -r 'echo base64_encode(random_bytes(32));')"
           vendor/bin/phpunit --filter 'test_storefront_(password_reset|delivery)'
+          vendor/bin/phpunit --filter test_supplier_corrections
