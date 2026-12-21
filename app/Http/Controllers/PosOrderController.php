@@ -274,6 +274,10 @@ class PosOrderController extends Controller
         $revision = [
             $order->customer, $order->note, array_map(function (array $line): array {
                 ksort($line);
+                // MySQL can reorder keys inside a persisted JSON object.
+                if (isset($line['price_audit'])) {
+                    ksort($line['price_audit']);
+                }
 
                 return $line;
             }, $order->lines),
