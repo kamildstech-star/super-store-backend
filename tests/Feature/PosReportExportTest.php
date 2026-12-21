@@ -83,7 +83,10 @@ class PosReportExportTest extends TestCase
         ];
         $checkout = '/api/pos/orders/'.$draft['id'].'/checkout';
         $this->postJson($checkout, $payload)->assertOk()
-            ->assertJsonPath('lines.0.price_audit', $draft['lines'][0]['price_audit'])
+            ->assertJsonPath('lines.0.price_audit.catalog_price_minor', 100000)
+            ->assertJsonPath('lines.0.price_audit.applied_price_minor', 80000)
+            ->assertJsonPath('lines.0.price_audit.actor_id', $operator->id)
+            ->assertJsonPath('lines.0.price_audit.reason', '= Shelf price correction')
             ->assertJsonPath('change_minor', 3000);
         $this->postJson($checkout, $payload)->assertOk();
         $payload['lines'][0]['price_override_reason'] = 'A different reason';
