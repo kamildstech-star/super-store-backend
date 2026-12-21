@@ -48,7 +48,7 @@ class PosManagementController extends Controller
         } elseif ($resource === 'suppliers') {
             $query->withCount('products')->addSelect([
                 'supplier_balance_minor' => PosPurchaseReceipt::query()->whereColumn('supplier_id', 'pos_suppliers.id')
-                    ->where('payment_tracking', true)->selectRaw('COALESCE(SUM(total_minor - paid_minor), 0)'),
+                    ->where('payment_tracking', true)->whereNull('reversed_at')->selectRaw('COALESCE(SUM(total_minor - paid_minor), 0)'),
             ])->withCasts(['supplier_balance_minor' => 'string']);
         }
         if ($term !== '') {

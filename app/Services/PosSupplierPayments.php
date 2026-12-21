@@ -34,6 +34,7 @@ final class PosSupplierPayments
     // The drawer lock (if needed) must be obtained before the receipt or stock locks.
     public static function record(PosPurchaseReceipt $receipt, User $actor, string $key, array $payment, ?object $drawer): PosSupplierPayment
     {
+        abort_if($receipt->reversed_at !== null, 409, 'This purchase receipt was reversed and cannot take payments.');
         if (!$receipt->payment_tracking) {
             throw ValidationException::withMessages(['amount_minor' => 'Payment history for this old receipt was not tracked. Reconcile it before recording new payments.']);
         }
