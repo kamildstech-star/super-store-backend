@@ -72,6 +72,7 @@ class PosReportExportTest extends TestCase
             'request_id' => (string) Str::uuid(), 'lines' => $lines,
         ])->assertCreated()->assertJsonPath('lines.0.price_audit.catalog_price_minor', 100000)
             ->assertJsonPath('lines.0.price_audit.actor_id', $operator->id)->json();
+        $this->getJson('/api/pos/orders/'.$draft['id'])->assertOk()->assertJsonPath('revision', $draft['revision']);
 
         $product->forceFill(['price_minor' => 120000])->save();
         $shift = $this->actingAs($closer)->postJson('/api/pos/cash-drawer/open', [
