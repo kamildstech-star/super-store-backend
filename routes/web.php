@@ -58,7 +58,7 @@ Route::prefix('api/pos')->group(function (): void {
         Route::get('/khata/{customer}/entries/{uuid}', [PosKhataController::class, 'status'])->whereNumber('customer')->whereUuid('uuid');
         Route::post('/khata/{customer}/entries', [PosKhataController::class, 'store'])->whereNumber('customer');
         Route::get('/reports/sales', PosSalesReportController::class);
-        Route::get('/reports/export/{kind}', PosReportExportController::class)->whereIn('kind', ['sales', 'refunds', 'drawer-closings']);
+        Route::get('/reports/export/{kind}', PosReportExportController::class)->whereIn('kind', ['sales', 'refunds', 'drawer-closings', 'price-changes']);
         Route::get('/orders/{order}/return-options', [PosRefundController::class, 'options'])->whereNumber('order');
         Route::get('/orders/{order}/refunds', [PosRefundController::class, 'index'])->whereNumber('order');
         Route::post('/orders/{order}/refund-preview', [PosRefundController::class, 'preview'])->whereNumber('order');
