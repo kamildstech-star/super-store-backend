@@ -562,7 +562,7 @@ class StorefrontCodTest extends TestCase
             $this->postJson($path.'/status', ['status' => $status])->assertOk()->assertJsonPath('order.status', $status);
         }
         $this->assertDatabaseHas('pos_products', ['id' => $product->id, 'stock_milli' => 1000, 'reserved_milli' => 1000]);
-        $dispatch = ['status' => 'dispatched', 'courier' => 'QA courier', 'tracking_reference' => 'STAGING-ONLY-42'];
+        $dispatch = ['status' => 'dispatched', 'courier' => 'QA courier', 'tracking_reference' => 'STAGING-ONLY-42', 'tracking_verified' => true];
         $this->postJson($path.'/status', $dispatch)->assertOk();
         $this->postJson($path.'/status', $dispatch)->assertOk();
         $this->assertDatabaseHas('pos_products', ['id' => $product->id, 'stock_milli' => 0, 'reserved_milli' => 0]);
