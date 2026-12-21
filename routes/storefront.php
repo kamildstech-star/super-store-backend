@@ -4,9 +4,14 @@ use App\Http\Controllers\StorefrontCatalogController;
 use App\Http\Controllers\StoreCustomerPasswordResetController;
 use App\Services\StoreCustomerPasswordReset;
 use App\Services\StorefrontDelivery;
+use App\Http\Controllers\StorefrontFeaturedSlideController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('api/store')->group(function (): void {
+    Route::get('featured-slides', [StorefrontFeaturedSlideController::class, 'publicIndex'])->middleware('throttle:120,1,store-featured-slides');
+    Route::get('featured-slides/{slide}/image/{key}', [StorefrontFeaturedSlideController::class, 'publicImage'])
+        ->where('slide', '[1-9][0-9]{0,14}')->where('key', '[a-f0-9]{64}')
+        ->middleware('throttle:180,1,store-featured-images');
     Route::get('catalog', [StorefrontCatalogController::class, 'index'])->middleware('throttle:120,1,store-catalog');
     Route::get('images/{key}', [StorefrontCatalogController::class, 'image'])
         ->where('key', '[1-9][0-9]{0,14}-[a-f0-9]{32}\.jpg')

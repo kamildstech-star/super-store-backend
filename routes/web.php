@@ -20,6 +20,7 @@ use App\Http\Controllers\PosReportExportController;
 use App\Http\Controllers\PosSettingsController;
 use App\Http\Controllers\PosProductImageController;
 use App\Http\Controllers\PosSupplierPaymentController;
+use App\Http\Controllers\StorefrontFeaturedSlideController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', fn () => response()->json(['service' => 'Super Store POS API']));
@@ -41,6 +42,11 @@ Route::prefix('api/pos')->group(function (): void {
         Route::get('/settings', [PosSettingsController::class, 'show']);
         Route::get('/settings/logos/{digest}', [PosSettingsController::class, 'logo'])->where('digest', '[a-f0-9]{64}');
         Route::put('/settings', [PosSettingsController::class, 'update']);
+        Route::get('/settings/featured-slides', [StorefrontFeaturedSlideController::class, 'index']);
+        Route::get('/settings/featured-slides/{slide}/image/{key}', [StorefrontFeaturedSlideController::class, 'image'])
+            ->where('slide', '[1-9][0-9]{0,14}')->where('key', '[a-f0-9]{64}');
+        Route::post('/settings/featured-slides/{slide?}', [StorefrontFeaturedSlideController::class, 'save'])->where('slide', '[1-9][0-9]{0,14}');
+        Route::delete('/settings/featured-slides/{slide}', [StorefrontFeaturedSlideController::class, 'destroy'])->where('slide', '[1-9][0-9]{0,14}');
         Route::get('/catalog', PosCatalogController::class)->name('pos.catalog');
         Route::get('/purchases', [PosPurchaseReceiptController::class, 'index']);
         Route::get('/purchases/products', [PosPurchaseReceiptController::class, 'products']);
